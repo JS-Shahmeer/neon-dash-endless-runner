@@ -65,4 +65,9 @@ during play. Obstacles come from a fixed object pool.
 1. Playable runner + APK pipeline ✓
 2. Coins, score multiplier, revive, pause blur, power-ups ✓
 3. Splash, Home, Shop, Characters, Missions, Settings with local saves ✓
-4. Polish: parallax layers, particles, near-miss slow-mo, sounds, haptics, transitions
+4. Polish: parallax city, particles, speed lines, near-miss slow-mo, music and sound effects, neon app icon ✓
+
+## Placeholder audio and icons
+
+Sounds in `src/assets/sounds/` are synthesised by `python3 scripts/generate-audio.py`, and the app icon and
+splash by `python3 scripts/generate-icons.py`. To use real assets, drop files with the same names over them.

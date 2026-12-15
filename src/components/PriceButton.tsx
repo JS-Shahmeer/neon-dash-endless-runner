@@ -27,20 +27,20 @@ export function PriceButton({ price, label, affordable, onBuy }: Props) {
     <Animated.View style={style}>
       <Pressable
         disabled={disabled}
-        onPressIn={() => (scale.value = withSpring(0.94, { damping: 15, stiffness: 400 }))}
-        onPressOut={() => (scale.value = withSpring(1))}
+        onPressIn={() => scale.set(withSpring(0.94, { damping: 15, stiffness: 400 }))}
+        onPressOut={() => scale.set(withSpring(1))}
         onPress={() => {
           const ok = onBuy() !== false;
           const haptics = useSettingsStore.getState().haptics;
           if (ok) {
             if (haptics) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
           } else {
-            shake.value = withSequence(
+            shake.set(withSequence(
               withTiming(-6, { duration: 40 }),
               withTiming(6, { duration: 40 }),
               withTiming(-4, { duration: 40 }),
               withTiming(0, { duration: 40 }),
-            );
+            ));
             if (haptics) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
           }
         }}

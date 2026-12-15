@@ -4,6 +4,7 @@ import {
   Skia,
   TileMode,
   type SkCanvas,
+  type SkFont,
   type SkPaint,
   type SkPicture,
 } from '@shopify/react-native-skia';
@@ -22,7 +23,18 @@ import { makeViewport, project, type Projected, type Viewport } from './projecti
 const GRID_SPACING = 4;
 const TRAIL_LENGTH = 16;
 const NEAR_Z = -3;
-const MAX_PARTICLES = 96;
+const MAX_PARTICLES = 128;
+const MAX_POPS = 10;
+const BUILDING_SPACING = 11;
+const LIGHT_SPACING = 14;
+
+/** Cheap deterministic hash → [0, 1) for procedural scenery. */
+const hash = (n: number) => {
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return x - Math.floor(x);
+};
+
+type Pop = { x: number; y: number; life: number; text: string; color: string; big: boolean };
 
 type Particle = {
   x: number;
@@ -76,6 +88,28 @@ export class GameRenderer {
     shard: false,
   }));
   private lastNow = 0;
+  private font: SkFont | null = null;
+  private pops: Pop[] = Array.from({ length: MAX_POPS }, () => ({
+    x: 0,
+    y: 0,
+    life: 0,
+    text: '',
+    color: '#fff',
+    big: false,
+  }));
+  private nearMissFlash = 0;
+  private vignette: SkPaint;
+  private speedLine = makePaint('#FFFFFF', { stroke: 1.5 });
+  private building = makePaint('#000');
+  private buildingSide = makePaint('#000');
+  private windowCyan = makePaint(colors.cyan, { alpha: 0.75 });
+  private windowPink = makePaint(colors.pink, { alpha: 0.7 });
+  private windowGold = makePaint(colors.gold, { alpha: 0.6 });
+  private pole = makePaint('#2A2450', { stroke: 2 });
+  private lampGlow = makePaint(colors.pink, { alpha: 0.8, blur: 8 });
+  private lampPool = makePaint(colors.pink, { alpha: 0.12, blur: 10 });
+  private textPaint = makePaint('#FFFFFF');
+  private textGlow = makePaint('#FFFFFF', { blur: 6 });
   private iconStroke = makePaint('#FFFFFF', { stroke: 2 });
   private coinFill = makePaint(colors.gold);
   private coinInner = makePaint('#B8860B', { stroke: 1.5 });
@@ -142,6 +176,66 @@ export class GameRenderer {
     this.shadow = makePaint('#000', { alpha: 0.55, blur: 6 });
 
     this.background = this.buildBackground();
+
+    this.vignette = makePaint('#000');
+    this.vignette.setShader(
+      Skia.Shader.MakeRadialGradient(
+        Skia.Point(width / 2, height / 2),
+        Math.max(width, height) * 0.7,
+        [Skia.Color('rgba(0,240,255,0)'), Skia.Color('rgba(0,240,255,0)'), Skia.Color('rgba(0,240,255,0.45)')],
+        [0, 0.55, 1],
+        TileMode.Clamp,
+      ),
+    );
+    this.building.setColor(Skia.Color('#160B30'));
+    this.buildingSide.setColor(Skia.Color('#0F0824'));
+  }
+
+  /** Font for floating "+1" and "NEAR MISS" pops (loaded asynchronously). */
+  setFont(font: SkFont | null) {
+    this.font = font;
+  }
+
+  private pop(x: number, y: number, text: string, color: string, big = false) {
+    let slot = this.pops[0];
+    for (const p of this.pops) {
+      if (p.life <= 0) {
+        slot = p;
+        break;
+      }
+      if (p.life < slot.life) slot = p;
+    }
+    slot.x = x;
+    slot.y = y;
+    slot.text = text;
+    slot.color = color;
+    slot.big = big;
+    slot.life = big ? 0.9 : 0.7;
+  }
+
+  private drawPops(c: SkCanvas, dt: number) {
+    const font = this.font;
+    if (!font) return;
+    for (const p of this.pops) {
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      const max = p.big ? 0.9 : 0.7;
+      const t = 1 - Math.max(0, p.life) / max;
+      const alpha = Math.min(1, (1 - t) * 2.5);
+      const rise = (p.big ? 30 : 70) * (1 - (1 - t) ** 2);
+      const scale = p.big ? 1.6 + 0.4 * Math.min(1, t * 6) : 0.8 + 0.4 * Math.min(1, t * 8);
+      const w = font.measureText(p.text).width;
+      c.save();
+      c.translate(p.x, p.y - rise);
+      c.scale(scale, scale);
+      this.textGlow.setColor(Skia.Color(p.color));
+      this.textGlow.setAlphaf(alpha * 0.9);
+      c.drawText(p.text, -w / 2, 0, this.textGlow, font);
+      this.textPaint.setColor(Skia.Color(p.big ? '#FFFFFF' : p.color));
+      this.textPaint.setAlphaf(alpha);
+      c.drawText(p.text, -w / 2, 0, this.textPaint, font);
+      c.restore();
+    }
   }
 
   setLook(look: RunnerLook) {
@@ -255,13 +349,43 @@ export class GameRenderer {
     }
   }
 
+  /** Low puff of dust kicked sideways on landing. */
+  private emitDust(x: number, y: number, W: number) {
+    let n = 0;
+    for (const pt of this.particles) {
+      if (pt.life > 0) continue;
+      const side = n % 2 ? 1 : -1;
+      pt.x = x + side * W * 0.1;
+      pt.y = y;
+      pt.vx = side * W * (0.8 + Math.random() * 1.4);
+      pt.vy = -W * (0.3 + Math.random() * 0.6);
+      pt.maxLife = pt.life = 0.3 + Math.random() * 0.25;
+      pt.size = 2.5 + Math.random() * 3;
+      pt.color = n % 3 ? '#8C7BD6' : colors.cyan;
+      pt.shard = false;
+      if (++n >= 12) return;
+    }
+  }
+
   /** Reacts to this frame's engine events with particles. Call before clearEvents. */
   handleEvents(state: GameState) {
     const ev = state.events;
-    if (!ev.coins && !ev.powerUp && !ev.saved) return;
+    if (!ev.coins && !ev.powerUp && !ev.saved && !ev.landed && !ev.nearMiss) return;
     const at = this.playerAnchor(state);
     const W = this.vp.laneWidth;
-    if (ev.coins) this.emit(at.x, at.y - W * 0.2, 7, colors.gold, W * 2.2);
+    if (ev.coins) {
+      this.emit(at.x, at.y - W * 0.2, 7, colors.gold, W * 2.2);
+      this.pop(at.x + W * 0.25, at.y - W * 0.55, `+${ev.coins}`, colors.gold);
+    }
+    if (ev.landed) {
+      project(this.vp, 0, state.player.x, 0, state.player.x * 0.35, this.b);
+      this.emitDust(this.b.x, this.b.y, W);
+    }
+    if (ev.nearMiss) {
+      this.nearMissFlash = 1;
+      this.pop(this.vp.width / 2, this.vp.height * 0.3, 'NEAR MISS!', colors.cyan, true);
+      this.emit(at.x, at.y, 14, colors.cyan, W * 3);
+    }
     if (ev.powerUp) this.emit(at.x, at.y, 26, powerUpColors[ev.powerUp], W * 3.5);
     if (ev.saved) {
       const color = ev.saved === 'shield' ? powerUpColors.shield : powerUpColors.hoverboard;
@@ -312,10 +436,146 @@ export class GameRenderer {
     c.translate(shakeX, shakeY);
     this.drawWorld(c, state, now);
     this.drawParticles(c, dt);
+    this.drawPops(c, dt);
     c.restore();
+
+    if (state.speed > 24 && state.phase === 'running' && !state.demo) this.drawSpeedLines(c, state);
+    if (state.slowMo > 0 || this.nearMissFlash > 0) {
+      this.nearMissFlash = Math.max(0, this.nearMissFlash - dt * 2.5);
+      const k = Math.max(state.slowMo / 0.3, this.nearMissFlash);
+      this.vignette.setAlphaf(Math.min(1, k));
+      c.drawRect(this.bounds, this.vignette);
+    }
 
     if (crashing && state.crashTime < CRASH_DURATION * 0.6) this.drawGlitch(c, state);
     return this.recorder.finishRecordingAsPicture();
+  }
+
+  /** Streaks radiating from the vanishing point; denser the faster you go. */
+  private drawSpeedLines(c: SkCanvas, state: GameState) {
+    const vp = this.vp;
+    const k = Math.min(1, (state.speed - 24) / 14);
+    const count = Math.floor(6 + 14 * k);
+    const cx = vp.centerX;
+    const cy = vp.horizonY;
+    const maxR = Math.hypot(vp.width, vp.height);
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      // keep them out of the centre where the action is
+      const r0 = maxR * (0.32 + Math.random() * 0.25);
+      const len = maxR * (0.08 + Math.random() * 0.15) * (0.6 + k);
+      const dx = Math.cos(ang);
+      const dy = Math.sin(ang);
+      this.speedLine.setAlphaf((0.12 + Math.random() * 0.2) * k);
+      this.speedLine.setStrokeWidth(1 + Math.random() * 1.5);
+      c.drawLine(cx + dx * r0, cy + dy * r0, cx + dx * (r0 + len), cy + dy * (r0 + len), this.speedLine);
+    }
+  }
+
+  /** Mid parallax layer: buildings lining both sides of the street, with blinking windows. */
+  private drawBuildings(c: SkCanvas, state: GameState, cam: number, now: number) {
+    const { vp, a, b, pb } = this;
+    const first = Math.floor((state.distance + NEAR_Z) / BUILDING_SPACING);
+    const last = Math.floor((state.distance + VIEW_DISTANCE * 0.85) / BUILDING_SPACING);
+    for (let k = last; k >= first; k--) {
+      for (const side of [-1, 1]) {
+        const id = k * 2 + (side > 0 ? 1 : 0);
+        if (hash(id * 3.1) < 0.12) continue; // occasional gap
+        const zf = k * BUILDING_SPACING - state.distance;
+        if (zf < NEAR_Z + 0.5) continue;
+        const depth = BUILDING_SPACING * 0.75;
+        const inner = side * (2.7 + hash(id) * 0.8);
+        const outer = inner + side * (1.4 + hash(id + 9) * 1.4);
+        const h = 3 + hash(id + 4) * 7;
+        const fade = Math.min(1, (VIEW_DISTANCE * 0.85 - zf) / 25);
+
+        // inner side wall (faces the street)
+        const fi = project(vp, zf, inner, 0, cam, a);
+        const fiY0 = fi.y;
+        const fiX = fi.x;
+        const fiTop = project(vp, zf, inner, h, cam, a).y;
+        const bi = project(vp, zf + depth, inner, 0, cam, b);
+        const biX = bi.x;
+        const biY0 = bi.y;
+        const biTop = project(vp, zf + depth, inner, h, cam, b).y;
+        pb.reset();
+        pb.moveTo(fiX, fiY0);
+        pb.lineTo(fiX, fiTop);
+        pb.lineTo(biX, biTop);
+        pb.lineTo(biX, biY0);
+        pb.close();
+        this.buildingSide.setAlphaf(fade);
+        c.drawPath(pb.detach(), this.buildingSide);
+
+        // front face
+        const fo = project(vp, zf, outer, 0, cam, a).x;
+        const left = Math.min(fiX, fo);
+        const right = Math.max(fiX, fo);
+        this.building.setAlphaf(fade);
+        c.drawRect(Skia.XYWHRect(left, fiTop, right - left, fiY0 - fiTop), this.building);
+        // neon roof edge
+        this.stroke.setColor(Skia.Color(hash(id + 2) < 0.5 ? colors.pink : colors.violet));
+        this.stroke.setAlphaf(0.7 * fade);
+        this.stroke.setStrokeWidth(Math.max(1, 2 * fi.s));
+        c.drawLine(left, fiTop, right, fiTop, this.stroke);
+
+        // windows (only when big enough to read)
+        const s = project(vp, zf, inner, 0, cam, a).s;
+        if (s < 0.12) continue;
+        const cols = 3;
+        const rows = Math.min(9, Math.floor(h * 1.2));
+        const ww = (right - left) / (cols * 2 + 1);
+        const wh = (fiY0 - fiTop) / (rows * 2 + 1);
+        for (let r = 0; r < rows; r++) {
+          for (let col = 0; col < cols; col++) {
+            const wid = id * 97 + r * 7 + col;
+            const blink = Math.floor(now * 0.7 + hash(wid) * 10);
+            const lit = hash(wid * 1.7 + blink * 0.37);
+            if (lit < 0.55) continue;
+            const paint = lit > 0.93 ? this.windowPink : lit > 0.86 ? this.windowGold : this.windowCyan;
+            paint.setAlphaf((lit > 0.86 ? 0.75 : 0.45) * fade);
+            c.drawRect(
+              Skia.XYWHRect(left + ww * (col * 2 + 1), fiTop + wh * (r * 2 + 1), ww, wh),
+              paint,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  /** Near parallax layer: street lights along both track edges. */
+  private drawStreetLights(c: SkCanvas, state: GameState, cam: number, now: number) {
+    const { vp, a, b } = this;
+    const first = Math.floor((state.distance + NEAR_Z) / LIGHT_SPACING);
+    const last = Math.floor((state.distance + VIEW_DISTANCE * 0.7) / LIGHT_SPACING);
+    const beat = 0.75 + 0.25 * Math.pow(Math.max(0, Math.cos(now * Math.PI * 4)), 4);
+    for (let k = last; k >= first; k--) {
+      const rel = k * LIGHT_SPACING - state.distance + LIGHT_SPACING / 2;
+      if (rel < NEAR_Z + 0.5) continue;
+      const fade = Math.min(1, (VIEW_DISTANCE * 0.7 - rel) / 20);
+      for (const side of [-1, 1]) {
+        const color = (k + (side > 0 ? 1 : 0)) % 2 ? colors.pink : colors.cyan;
+        const base = project(vp, rel, side * 1.85, 0, cam, a);
+        const bx = base.x;
+        const by = base.y;
+        const top = project(vp, rel, side * 1.85, 3.4, cam, a);
+        const lamp = project(vp, rel, side * 1.45, 3.3, cam, b);
+        this.pole.setAlphaf(fade);
+        this.pole.setStrokeWidth(Math.max(1, 3.5 * top.s));
+        c.drawLine(bx, by, top.x, top.y, this.pole);
+        c.drawLine(top.x, top.y, lamp.x, lamp.y, this.pole);
+        // glowing lamp and its pool of light on the track
+        this.lampGlow.setColor(Skia.Color(color));
+        this.lampGlow.setAlphaf(0.9 * fade * beat);
+        c.drawCircle(lamp.x, lamp.y, Math.max(1.5, 7 * lamp.s), this.lampGlow);
+        const pool = project(vp, rel, side * 1.2, 0, cam, a);
+        const pw = vp.laneWidth * 0.9 * pool.s;
+        this.lampPool.setColor(Skia.Color(color));
+        this.lampPool.setAlphaf(0.16 * fade * beat);
+        c.drawOval(Skia.XYWHRect(pool.x - pw, pool.y - pw * 0.15, pw * 2, pw * 0.3), this.lampPool);
+      }
+    }
   }
 
   private drawWorld(c: SkCanvas, state: GameState, now: number) {
@@ -329,6 +589,8 @@ export class GameRenderer {
     c.restore();
 
     this.drawFloor(c, state, cam, now);
+    this.drawBuildings(c, state, cam, now);
+    this.drawStreetLights(c, state, cam, now);
     this.drawObstacles(c, state, cam, now);
     this.drawPlayer(c, state, cam, now);
   }

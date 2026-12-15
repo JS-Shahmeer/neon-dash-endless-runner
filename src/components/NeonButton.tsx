@@ -27,10 +27,10 @@ export function NeonButton({ label, onPress, variant = 'primary', size = 'md', s
     <Animated.View style={[animated, style]}>
       <Pressable
         onPressIn={() => {
-          scale.value = withSpring(0.95, { damping: 15, stiffness: 400 });
+          scale.set(withSpring(0.95, { damping: 15, stiffness: 400 }));
         }}
         onPressOut={() => {
-          scale.value = withSpring(1, { damping: 12, stiffness: 300 });
+          scale.set(withSpring(1, { damping: 12, stiffness: 300 }));
         }}
         onPress={() => {
           tapFeedback();

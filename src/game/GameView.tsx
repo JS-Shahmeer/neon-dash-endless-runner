@@ -1,4 +1,4 @@
-import { BackdropBlur, Canvas, Fill, Picture, Skia, type SkPicture } from '@shopify/react-native-skia';
+import { BackdropBlur, Canvas, Fill, Picture, Skia, useFont, type SkPicture } from '@shopify/react-native-skia';
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import {
@@ -67,7 +67,9 @@ export function GameView({ runId, paused = false, demo = false, blurred = false,
   const renderer = useRef<GameRenderer | null>(null);
   const swipeFired = useRef(false);
   const pausedRef = useRef(paused);
-  pausedRef.current = paused;
+  useEffect(() => {
+    pausedRef.current = paused;
+  }, [paused]);
   /** What has already been written to the progress store for this run. */
   const recorded = useRef({ coins: 0, jumps: 0, slides: 0, score: 0, ended: false });
 
@@ -77,10 +79,14 @@ export function GameView({ runId, paused = false, demo = false, blurred = false,
   };
 
   const characterId = useProgressStore((s) => s.selectedCharacter);
+  const popFont = useFont(require('@expo-google-fonts/orbitron/700Bold/Orbitron_700Bold.ttf'), 20);
   useEffect(() => {
     if (!size) return;
     renderer.current = new GameRenderer(size.w, size.h, getCharacter(characterId));
   }, [size, characterId]);
+  useEffect(() => {
+    renderer.current?.setFont(popFont);
+  }, [popFont, size, characterId]);
 
   // new run
   useEffect(() => {

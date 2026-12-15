@@ -6,6 +6,7 @@ import { useEffect } from 'react';
 import { StyleSheet } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
+import { initAudio, setMusicPlaying } from '../src/game/audio';
 import { colors, fontAssets } from '../src/theme';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -16,6 +17,11 @@ export default function RootLayout() {
   useEffect(() => {
     if (loaded || error) SplashScreen.hideAsync().catch(() => {});
   }, [loaded, error]);
+
+  useEffect(() => {
+    initAudio();
+    setMusicPlaying(true);
+  }, []);
 
   if (!loaded && !error) return null;
 

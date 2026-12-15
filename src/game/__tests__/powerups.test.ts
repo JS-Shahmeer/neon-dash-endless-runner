@@ -167,3 +167,32 @@ describe('revive', () => {
     expect(revive(g)).toBe(false);
   });
 });
+
+describe('near miss', () => {
+  it('dodging a wall at the last moment triggers a short slow-mo', () => {
+    const g = createGame(1);
+    placeObstacle(g, 'block', 0, 3);
+    run(g, 0.05);
+    applyAction(g, 'right');
+    let seen = false;
+    for (let t = 0; t < 0.6; t += DT) {
+      step(g, DT);
+      if (g.events.nearMiss) seen = true;
+      g.events.nearMiss = false;
+    }
+    expect(g.phase).toBe('running');
+    expect(seen).toBe(true);
+  });
+
+  it('a wall passed in a far lane is not a near miss', () => {
+    const g = createGame(1);
+    placeObstacle(g, 'block', 1, 3);
+    applyAction(g, 'left');
+    let seen = false;
+    for (let t = 0; t < 0.6; t += DT) {
+      step(g, DT);
+      if (g.events.nearMiss) seen = true;
+    }
+    expect(seen).toBe(false);
+  });
+});

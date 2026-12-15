@@ -63,6 +63,8 @@ export type GameEvents = {
   /** A shield or hoverboard absorbed a crash. */
   saved: 'shield' | 'hoverboard' | null;
   revived: boolean;
+  /** Dodged a wall/drone by a lane at the last moment. */
+  nearMiss: boolean;
 };
 
 /** Seconds left on each timed effect (0 = off). */
@@ -115,7 +117,15 @@ export type GameState = {
   demo: boolean;
   skyCoinZ: number;
   skyLane: number;
+  /** Game time of the last lane change, for near-miss detection. */
+  lastLaneChange: number;
+  /** Real seconds of slow motion left. */
+  slowMo: number;
 };
+
+export const NEAR_MISS_WINDOW = 0.45;
+export const SLOWMO_DURATION = 0.3;
+export const SLOWMO_SCALE = 0.35;
 
 export const CRASH_DURATION = 1.0;
 
@@ -130,6 +140,7 @@ const emptyEvents = (): GameEvents => ({
   powerUp: null,
   saved: null,
   revived: false,
+  nearMiss: false,
 });
 
 export function powerUpDuration(kind: keyof typeof POWERUP_BASE, level: number) {
@@ -169,6 +180,8 @@ export function createGame(seed = Date.now(), opts: GameOptions = {}): GameState
     demo: opts.demo ?? false,
     skyCoinZ: 0,
     skyLane: 0,
+    lastLaneChange: -10,
+    slowMo: 0,
   };
 }
 
@@ -190,12 +203,11 @@ export function applyAction(state: GameState, action: Action) {
   const ev = state.events;
   switch (action) {
     case 'left':
-      if (moveLane(p, -1)) ev.laneChanged = true;
-      else ev.bumped = true;
-      break;
     case 'right':
-      if (moveLane(p, 1)) ev.laneChanged = true;
-      else ev.bumped = true;
+      if (moveLane(p, action === 'left' ? -1 : 1)) {
+        ev.laneChanged = true;
+        state.lastLaneChange = state.time;
+      } else ev.bumped = true;
       break;
     case 'jump':
       if (jump(p)) ev.jumped = true;
@@ -383,9 +395,13 @@ function absorbCrash(state: GameState): boolean {
 }
 
 /** Advances the simulation by `dt` seconds. Pure logic, no rendering. */
-export function step(state: GameState, dt: number) {
+export function step(state: GameState, realDt: number) {
   // Clamp huge frame gaps (app resume, debugger) so nothing tunnels.
-  dt = Math.min(dt, 1 / 20);
+  let dt = Math.min(realDt, 1 / 20);
+  if (state.slowMo > 0) {
+    state.slowMo = Math.max(0, state.slowMo - dt);
+    dt *= SLOWMO_SCALE;
+  }
   const ev = state.events;
   const p = state.player;
 
@@ -443,7 +459,17 @@ export function step(state: GameState, dt: number) {
       ev.crashed = true;
       return;
     }
-    if (rel < -(o.depth + PLAYER_DEPTH) / 2) o.passed = true;
+    if (!o.passed && rel < -(o.depth + PLAYER_DEPTH) / 2) {
+      o.passed = true;
+      if (
+        (o.kind === 'block' || o.kind === 'drone') &&
+        Math.abs(o.x - p.x) < 1.15 &&
+        state.time - state.lastLaneChange < NEAR_MISS_WINDOW
+      ) {
+        ev.nearMiss = true;
+        state.slowMo = SLOWMO_DURATION;
+      }
+    }
   }
 }
 
@@ -483,7 +509,7 @@ export function revive(state: GameState): boolean {
 /** Clears this frame's events once the UI layer has reacted to them. */
 export function clearEvents(state: GameState) {
   const ev = state.events;
-  ev.crashed = ev.jumped = ev.slid = ev.laneChanged = ev.landed = ev.bumped = ev.revived = false;
+  ev.crashed = ev.jumped = ev.slid = ev.laneChanged = ev.landed = ev.bumped = ev.revived = ev.nearMiss = false;
   ev.coins = 0;
   ev.powerUp = null;
   ev.saved = null;
