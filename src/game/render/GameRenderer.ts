@@ -1,0 +1,743 @@
+import {
+  BlendMode,
+  ClipOp,
+  Skia,
+  TileMode,
+  type SkCanvas,
+  type SkPaint,
+  type SkPicture,
+} from '@shopify/react-native-skia';
+
+import { colors } from '../../theme/colors';
+import { VIEW_DISTANCE } from '../constants';
+import { CRASH_DURATION, type GameState } from '../engine';
+import type { Obstacle } from '../entities/Obstacle';
+import { isSliding } from '../entities/Player';
+import { makeNeon, makePaint, type NeonStroke } from './paints';
+import { makeViewport, project, type Projected, type Viewport } from './projection';
+
+const GRID_SPACING = 4;
+const TRAIL_LENGTH = 16;
+const NEAR_Z = -3;
+
+export type RunnerLook = {
+  /** Visor + suit trim + trail colour. */
+  primary: string;
+  /** Backpack thruster accent. */
+  accent: string;
+};
+
+export const DEFAULT_LOOK: RunnerLook = { primary: colors.cyan, accent: colors.pink };
+
+/**
+ * Draws a GameState into an SkPicture using Skia's imperative API. Everything
+ * here is placeholder art built from shapes and gradients; no sprites needed.
+ * All paints are allocated once in the constructor.
+ */
+export class GameRenderer {
+  readonly vp: Viewport;
+  private recorder = Skia.PictureRecorder();
+  private bounds;
+  private background: SkPicture;
+  private pb = Skia.PathBuilder.Make();
+  private a: Projected = { x: 0, y: 0, s: 0 };
+  private b: Projected = { x: 0, y: 0, s: 0 };
+  private c: Projected = { x: 0, y: 0, s: 0 };
+  private d: Projected = { x: 0, y: 0, s: 0 };
+  private sorted: Obstacle[] = [];
+  private trailX = new Float32Array(TRAIL_LENGTH);
+  private trailY = new Float32Array(TRAIL_LENGTH);
+  private trailHead = 0;
+  private trailCount = 0;
+  private look: RunnerLook;
+
+  // paints
+  private floor: SkPaint;
+  private trackFill: SkPaint;
+  private fog: SkPaint;
+  private gridFar: SkPaint;
+  private gridTrack: SkPaint;
+  private laneNeon: NeonStroke;
+  private edgeNeon: NeonStroke;
+  private pinkNeon: NeonStroke;
+  private cyanNeon: NeonStroke;
+  private shadow: SkPaint;
+  private fill = makePaint('#000');
+  private stroke = makePaint('#000', { stroke: 2 });
+  private glow = makePaint('#000', { stroke: 6, blur: 5 });
+  private glowFill = makePaint('#000', { blur: 10 });
+  private glitch = makePaint(colors.pink, { alpha: 0.18 });
+
+  constructor(width: number, height: number, look: RunnerLook = DEFAULT_LOOK) {
+    this.vp = makeViewport(width, height);
+    this.look = look;
+    this.bounds = Skia.XYWHRect(0, 0, width, height);
+    const vp = this.vp;
+
+    this.floor = makePaint(colors.bgDeep);
+    this.trackFill = makePaint('#000');
+    this.trackFill.setShader(
+      Skia.Shader.MakeLinearGradient(
+        Skia.Point(0, vp.horizonY),
+        Skia.Point(0, height),
+        [Skia.Color('#2A0F55'), Skia.Color('#120A2C'), Skia.Color('#0D0D24')],
+        [0, 0.35, 1],
+        TileMode.Clamp,
+      ),
+    );
+    this.fog = makePaint('#000');
+    this.fog.setShader(
+      Skia.Shader.MakeLinearGradient(
+        Skia.Point(0, vp.horizonY - 2),
+        Skia.Point(0, vp.horizonY + (vp.groundY - vp.horizonY) * 0.22),
+        [Skia.Color('#3A1466'), Skia.Color('rgba(26, 11, 61, 0)')],
+        null,
+        TileMode.Clamp,
+      ),
+    );
+    this.gridFar = makePaint(colors.violet, { stroke: 1, alpha: 0.35 });
+    this.gridTrack = makePaint(colors.cyan, { stroke: 1.5, alpha: 0.3 });
+    this.laneNeon = makeNeon(colors.cyan, 2, 0.6);
+    this.edgeNeon = makeNeon(colors.pink, 3, 0.8);
+    this.pinkNeon = makeNeon(colors.pink, 2.5);
+    this.cyanNeon = makeNeon(colors.cyan, 2);
+    this.shadow = makePaint('#000', { alpha: 0.55, blur: 6 });
+
+    this.background = this.buildBackground();
+  }
+
+  setLook(look: RunnerLook) {
+    this.look = look;
+  }
+
+  /** Sky, synthwave sun and city skyline: static, so recorded once. */
+  private buildBackground(): SkPicture {
+    const vp = this.vp;
+    const { width: w, horizonY: hy } = vp;
+    const rec = Skia.PictureRecorder();
+    // draw wider than the screen so lateral camera parallax never shows an edge
+    const c = rec.beginRecording(Skia.XYWHRect(-w * 0.25, 0, w * 1.5, vp.height));
+
+    const sky = makePaint('#000');
+    sky.setShader(
+      Skia.Shader.MakeLinearGradient(
+        Skia.Point(0, 0),
+        Skia.Point(0, hy),
+        [Skia.Color(colors.bgDeep), Skia.Color(colors.bgTop), Skia.Color('#3D1166')],
+        [0, 0.6, 1],
+        TileMode.Clamp,
+      ),
+    );
+    c.drawRect(Skia.XYWHRect(-w * 0.25, 0, w * 1.5, hy + 1), sky);
+
+    // stars
+    const star = makePaint('#FFFFFF', { alpha: 0.7 });
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    for (let i = 0; i < 60; i++) {
+      star.setAlphaf(0.2 + rnd() * 0.6);
+      c.drawCircle(-w * 0.25 + rnd() * w * 1.5, rnd() * hy * 0.7, 0.6 + rnd() * 1.2, star);
+    }
+
+    // synthwave sun with horizontal cut bands
+    const sunR = w * 0.27;
+    const sunCy = hy - sunR * 0.18;
+    const halo = makePaint(colors.pink, { alpha: 0.45, blur: 40 });
+    c.drawCircle(w / 2, sunCy, sunR * 1.05, halo);
+    const sun = makePaint('#000');
+    sun.setShader(
+      Skia.Shader.MakeLinearGradient(
+        Skia.Point(0, sunCy - sunR),
+        Skia.Point(0, sunCy + sunR * 0.4),
+        [Skia.Color(colors.gold), Skia.Color('#FF7A3D'), Skia.Color(colors.pink)],
+        [0, 0.45, 1],
+        TileMode.Clamp,
+      ),
+    );
+    c.save();
+    c.clipRect(Skia.XYWHRect(0, 0, w, hy), ClipOp.Intersect, true);
+    c.drawCircle(w / 2, sunCy, sunR, sun);
+    const band = makePaint('#2E0F58');
+    for (let i = 0; i < 6; i++) {
+      const y = sunCy - sunR * 0.05 + i * sunR * 0.13;
+      c.drawRect(Skia.XYWHRect(0, y, w, 2 + i * 1.6), band);
+    }
+    c.restore();
+
+    // far skyline silhouette with sparse lit windows
+    const city = makePaint('#140A2E');
+    const cityEdge = makePaint(colors.violet, { stroke: 1, alpha: 0.6 });
+    const win = makePaint(colors.cyan, { alpha: 0.5 });
+    const winPink = makePaint(colors.pink, { alpha: 0.45 });
+    let x = -w * 0.25;
+    while (x < w * 1.25) {
+      const bw = w * (0.04 + rnd() * 0.07);
+      const bh = hy * (0.035 + rnd() * rnd() * 0.2);
+      const r = Skia.XYWHRect(x, hy - bh, bw, bh + 1);
+      c.drawRect(r, city);
+      c.drawLine(x, hy - bh, x + bw, hy - bh, cityEdge);
+      for (let wy = hy - bh + 4; wy < hy - 3; wy += 6) {
+        for (let wx = x + 3; wx < x + bw - 3; wx += 5) {
+          if (rnd() < 0.12) c.drawRect(Skia.XYWHRect(wx, wy, 1.6, 2.2), rnd() < 0.7 ? win : winPink);
+        }
+      }
+      x += bw + rnd() * w * 0.012;
+    }
+    // horizon glow line
+    const hglow = makeNeon(colors.pink, 1.5, 0.9);
+    c.drawLine(-w * 0.25, hy, w * 1.25, hy, hglow.glow);
+    c.drawLine(-w * 0.25, hy, w * 1.25, hy, hglow.core);
+
+    return rec.finishRecordingAsPicture();
+  }
+
+  /** Records one frame. */
+  draw(state: GameState, now: number): SkPicture {
+    const c = this.recorder.beginRecording(this.bounds);
+    const crashing = state.phase !== 'running';
+
+    let shakeX = 0;
+    let shakeY = 0;
+    if (crashing) {
+      const k = Math.max(0, 1 - state.crashTime / (CRASH_DURATION * 0.7));
+      const amp = 16 * k * k;
+      shakeX = (Math.random() * 2 - 1) * amp;
+      shakeY = (Math.random() * 2 - 1) * amp;
+    }
+
+    c.save();
+    c.translate(shakeX, shakeY);
+    this.drawWorld(c, state, now);
+    c.restore();
+
+    if (crashing && state.crashTime < CRASH_DURATION * 0.6) this.drawGlitch(c, state);
+    return this.recorder.finishRecordingAsPicture();
+  }
+
+  private drawWorld(c: SkCanvas, state: GameState, now: number) {
+    const vp = this.vp;
+    const cam = state.player.x * 0.35;
+
+    c.drawRect(this.bounds, this.floor);
+    c.save();
+    c.translate(-cam * vp.width * 0.04, 0);
+    c.drawPicture(this.background);
+    c.restore();
+
+    this.drawFloor(c, state, cam, now);
+    this.drawObstacles(c, state, cam, now);
+    this.drawPlayer(c, state, cam, now);
+  }
+
+  private drawFloor(c: SkCanvas, state: GameState, cam: number, now: number) {
+    const vp = this.vp;
+    const { a, b, pb } = this;
+    const far = VIEW_DISTANCE;
+
+    // wide synthwave grid outside the track
+    const phase = state.distance % GRID_SPACING;
+    for (let lane = -9.5; lane <= 9.5; lane += 1) {
+      if (Math.abs(lane) < 1.6) continue;
+      project(vp, far, lane, 0, cam, a);
+      project(vp, NEAR_Z, lane, 0, cam, b);
+      c.drawLine(a.x, a.y, b.x, b.y, this.gridFar);
+    }
+    for (let z = GRID_SPACING - phase + NEAR_Z; z < far; z += GRID_SPACING) {
+      project(vp, z, -10, 0, cam, a);
+      project(vp, z, 10, 0, cam, b);
+      this.gridFar.setAlphaf(0.35 * Math.min(1, a.s * 3));
+      c.drawLine(a.x, a.y, b.x, b.y, this.gridFar);
+    }
+
+    // track surface
+    pb.reset();
+    project(vp, far, -1.5, 0, cam, a);
+    pb.moveTo(a.x, a.y);
+    project(vp, far, 1.5, 0, cam, a);
+    pb.lineTo(a.x, a.y);
+    project(vp, NEAR_Z, 1.5, 0, cam, a);
+    pb.lineTo(a.x, a.y);
+    project(vp, NEAR_Z, -1.5, 0, cam, a);
+    pb.lineTo(a.x, a.y);
+    pb.close();
+    c.drawPath(pb.detach(), this.trackFill);
+
+    // moving cross lines on the track
+    for (let z = GRID_SPACING - phase + NEAR_Z; z < far; z += GRID_SPACING) {
+      project(vp, z, -1.5, 0, cam, a);
+      project(vp, z, 1.5, 0, cam, b);
+      this.gridTrack.setAlphaf(0.32 * Math.min(1, a.s * 2.5));
+      c.drawLine(a.x, a.y, b.x, b.y, this.gridTrack);
+    }
+
+    // lane dividers pulse gently to a 120bpm beat
+    const beat = 0.5 + 0.5 * Math.pow(Math.max(0, Math.cos(now * Math.PI * 2 * 2)), 6);
+    this.laneNeon.glow.setAlphaf(0.35 + 0.35 * beat);
+    for (const lane of [-0.5, 0.5]) {
+      project(vp, far, lane, 0, cam, a);
+      project(vp, NEAR_Z, lane, 0, cam, b);
+      c.drawLine(a.x, a.y, b.x, b.y, this.laneNeon.glow);
+      c.drawLine(a.x, a.y, b.x, b.y, this.laneNeon.core);
+    }
+    this.edgeNeon.glow.setAlphaf(0.55 + 0.35 * beat);
+    for (const lane of [-1.5, 1.5]) {
+      project(vp, far, lane, 0, cam, a);
+      project(vp, NEAR_Z, lane, 0, cam, b);
+      c.drawLine(a.x, a.y, b.x, b.y, this.edgeNeon.glow);
+      c.drawLine(a.x, a.y, b.x, b.y, this.edgeNeon.core);
+    }
+
+    // haze where the track meets the horizon
+    c.drawRect(
+      Skia.XYWHRect(0, vp.horizonY, vp.width, (vp.groundY - vp.horizonY) * 0.22),
+      this.fog,
+    );
+  }
+
+  private drawObstacles(c: SkCanvas, state: GameState, cam: number, now: number) {
+    const sorted = this.sorted;
+    sorted.length = 0;
+    const items = state.obstacles.items;
+    for (let i = 0; i < items.length; i++) if (items[i].active) sorted.push(items[i]);
+    // far to near (painter's algorithm); insertion sort, list is nearly sorted
+    for (let i = 1; i < sorted.length; i++) {
+      const o = sorted[i];
+      let j = i - 1;
+      while (j >= 0 && sorted[j].z < o.z) {
+        sorted[j + 1] = sorted[j];
+        j--;
+      }
+      sorted[j + 1] = o;
+    }
+
+    for (const o of sorted) {
+      const rel = o.z - state.distance;
+      if (rel > VIEW_DISTANCE || rel < NEAR_Z + 0.5) continue;
+      // fade in from the horizon
+      const fade = Math.min(1, (VIEW_DISTANCE - rel) / 25);
+      switch (o.kind) {
+        case 'low':
+          this.drawLowBarrier(c, o, rel, cam, fade);
+          break;
+        case 'high':
+          this.drawHighGate(c, o, rel, cam, fade);
+          break;
+        case 'block':
+          this.drawBlock(c, o, rel, cam, fade);
+          break;
+        case 'drone':
+          this.drawDrone(c, o, rel, cam, fade, now);
+          break;
+      }
+    }
+  }
+
+  private groundShadow(c: SkCanvas, rel: number, x: number, halfW: number, cam: number, alpha: number) {
+    const { a, b, vp } = this;
+    project(vp, rel, x - halfW, 0, cam, a);
+    project(vp, rel, x + halfW, 0, cam, b);
+    const h = (b.x - a.x) * 0.16;
+    this.shadow.setAlphaf(0.55 * alpha);
+    c.drawOval(Skia.XYWHRect(a.x, a.y - h / 2, b.x - a.x, h), this.shadow);
+  }
+
+  private neonRect(
+    c: SkCanvas,
+    l: number,
+    t: number,
+    r: number,
+    btm: number,
+    fillColor: string,
+    fillAlpha: number,
+    neon: NeonStroke,
+    width: number,
+    alpha: number,
+    radius = 0,
+  ) {
+    const rect = Skia.XYWHRect(l, t, r - l, btm - t);
+    const rr = Skia.RRectXY(rect, radius, radius);
+    this.fill.setColor(Skia.Color(fillColor));
+    this.fill.setAlphaf(fillAlpha * alpha);
+    c.drawRRect(rr, this.fill);
+    neon.glow.setStrokeWidth(width * 3);
+    neon.glow.setAlphaf(0.7 * alpha);
+    neon.core.setStrokeWidth(width);
+    neon.core.setAlphaf(alpha);
+    c.drawRRect(rr, neon.glow);
+    c.drawRRect(rr, neon.core);
+  }
+
+  /** Knee-high barrier: two feet and a glowing striped panel. Jump it. */
+  private drawLowBarrier(c: SkCanvas, o: Obstacle, rel: number, cam: number, alpha: number) {
+    const { a, b, vp } = this;
+    this.groundShadow(c, rel, o.x, 0.45, cam, alpha);
+    project(vp, rel, o.x - 0.42, 0.75, cam, a);
+    project(vp, rel, o.x + 0.42, 0.3, cam, b);
+    const lw = Math.max(1, 2.4 * a.s);
+    // legs
+    project(vp, rel, o.x, 0, cam, this.c);
+    this.stroke.setColor(Skia.Color(colors.pink));
+    this.stroke.setAlphaf(0.8 * alpha);
+    this.stroke.setStrokeWidth(lw * 1.4);
+    const legInset = (b.x - a.x) * 0.15;
+    c.drawLine(a.x + legInset, b.y, a.x + legInset, this.c.y, this.stroke);
+    c.drawLine(b.x - legInset, b.y, b.x - legInset, this.c.y, this.stroke);
+    this.neonRect(c, a.x, a.y, b.x, b.y, colors.pink, 0.28, this.pinkNeon, lw, alpha, 3 * a.s);
+    this.hazardStripes(c, a.x, a.y, b.x, b.y, alpha);
+  }
+
+  private hazardStripes(c: SkCanvas, l: number, t: number, r: number, btm: number, alpha: number) {
+    const h = btm - t;
+    if (h < 3) return;
+    c.save();
+    c.clipRect(Skia.XYWHRect(l, t, r - l, h), ClipOp.Intersect, true);
+    this.stroke.setColor(Skia.Color(colors.pink));
+    this.stroke.setAlphaf(0.55 * alpha);
+    this.stroke.setStrokeWidth(Math.max(1, h * 0.22));
+    for (let x = l - h; x < r + h; x += h * 0.9) c.drawLine(x, btm, x + h, t, this.stroke);
+    c.restore();
+  }
+
+  /** Overhead gate: two posts and a high bar. Slide under it. */
+  private drawHighGate(c: SkCanvas, o: Obstacle, rel: number, cam: number, alpha: number) {
+    const { a, b, vp } = this;
+    project(vp, rel, o.x - 0.46, 2.15, cam, a);
+    project(vp, rel, o.x + 0.46, 1.4, cam, b);
+    project(vp, rel, o.x, 0, cam, this.c);
+    const lw = Math.max(1, 2.4 * a.s);
+    // posts
+    this.neonRect(c, a.x - lw * 2, a.y, a.x + lw, this.c.y, '#1B0B33', 1, this.pinkNeon, lw * 0.8, alpha);
+    this.neonRect(c, b.x - lw, a.y, b.x + lw * 2, this.c.y, '#1B0B33', 1, this.pinkNeon, lw * 0.8, alpha);
+    // bar
+    this.neonRect(c, a.x, a.y, b.x, b.y, colors.pink, 0.3, this.pinkNeon, lw, alpha, 3 * a.s);
+    this.hazardStripes(c, a.x, a.y, b.x, b.y, alpha);
+    // laser curtain hint underneath
+    this.stroke.setColor(Skia.Color(colors.pink));
+    this.stroke.setAlphaf(0.18 * alpha);
+    this.stroke.setStrokeWidth(Math.max(1, lw * 0.6));
+    const midY = b.y + (this.c.y - b.y) * 0.35;
+    c.drawLine(a.x, midY, b.x, midY, this.stroke);
+  }
+
+  /** Full-height wall block, drawn as a 3D box. Change lanes. */
+  private drawBlock(c: SkCanvas, o: Obstacle, rel: number, cam: number, alpha: number) {
+    const { a, b, vp, pb } = this;
+    const hw = 0.46;
+    const h = 2.5;
+    const zf = rel - o.depth / 2;
+    const zb = rel + o.depth / 2;
+    if (zf < NEAR_Z) return;
+    this.groundShadow(c, zf, o.x, 0.5, cam, alpha);
+
+    const fl = project(vp, zf, o.x - hw, 0, cam, this.c);
+    const ftr = project(vp, zf, o.x + hw, h, cam, this.d);
+    const bl = project(vp, zb, o.x - hw, 0, cam, a);
+    const btr = project(vp, zb, o.x + hw, h, cam, b);
+    const lw = Math.max(1, 2.2 * fl.s);
+
+    // side face (the one facing the camera's centre line)
+    const leftVisible = o.x - hw > cam;
+    const rightVisible = o.x + hw < cam;
+    if (leftVisible || rightVisible) {
+      const fx = leftVisible ? fl.x : ftr.x;
+      const bx = leftVisible ? bl.x : btr.x;
+      pb.reset();
+      pb.moveTo(fx, fl.y);
+      pb.lineTo(fx, ftr.y);
+      pb.lineTo(bx, btr.y);
+      pb.lineTo(bx, bl.y);
+      pb.close();
+      const side = pb.detach();
+      this.fill.setColor(Skia.Color('#1A0B36'));
+      this.fill.setAlphaf(alpha);
+      c.drawPath(side, this.fill);
+      this.pinkNeon.core.setStrokeWidth(lw * 0.6);
+      this.pinkNeon.core.setAlphaf(0.6 * alpha);
+      c.drawPath(side, this.pinkNeon.core);
+    }
+
+    // top face, visible while the top is below eye level
+    if (btr.y < ftr.y) {
+      pb.reset();
+      pb.moveTo(fl.x, ftr.y);
+      pb.lineTo(ftr.x, ftr.y);
+      pb.lineTo(btr.x, btr.y);
+      pb.lineTo(bl.x, btr.y);
+      pb.close();
+      this.fill.setColor(Skia.Color('#3A1766'));
+      this.fill.setAlphaf(alpha);
+      c.drawPath(pb.detach(), this.fill);
+    }
+
+    // front face
+    this.neonRect(c, fl.x, ftr.y, ftr.x, fl.y, '#24103F', 1, this.pinkNeon, lw, alpha, 2 * fl.s);
+    const fw = ftr.x - fl.x;
+    const fh = fl.y - ftr.y;
+    // glowing cyan visor band + vents
+    this.neonRect(
+      c,
+      fl.x + fw * 0.15,
+      ftr.y + fh * 0.12,
+      ftr.x - fw * 0.15,
+      ftr.y + fh * 0.2,
+      colors.cyan,
+      0.5,
+      this.cyanNeon,
+      lw * 0.6,
+      alpha,
+      fh * 0.04,
+    );
+    this.stroke.setColor(Skia.Color(colors.pink));
+    this.stroke.setAlphaf(0.4 * alpha);
+    this.stroke.setStrokeWidth(Math.max(1, lw * 0.8));
+    for (let i = 0; i < 4; i++) {
+      const y = ftr.y + fh * (0.45 + i * 0.1);
+      c.drawLine(fl.x + fw * 0.25, y, ftr.x - fw * 0.25, y, this.stroke);
+    }
+    // big X warning
+    this.stroke.setAlphaf(0.25 * alpha);
+    c.drawLine(fl.x + fw * 0.2, ftr.y + fh * 0.3, ftr.x - fw * 0.2, fl.y - fh * 0.08, this.stroke);
+    c.drawLine(ftr.x - fw * 0.2, ftr.y + fh * 0.3, fl.x + fw * 0.2, fl.y - fh * 0.08, this.stroke);
+  }
+
+  /** Hovering drone; shows a ground marker where it's heading while it moves. */
+  private drawDrone(c: SkCanvas, o: Obstacle, rel: number, cam: number, alpha: number, now: number) {
+    const { a, b, vp } = this;
+    const moving = Math.abs(o.x - o.lane) > 0.01;
+    if (moving) {
+      // telegraph the destination lane
+      project(vp, rel, o.lane - 0.4, 0, cam, a);
+      project(vp, rel, o.lane + 0.4, 0, cam, b);
+      this.stroke.setColor(Skia.Color(colors.pink));
+      this.stroke.setAlphaf(0.5 * alpha * (0.6 + 0.4 * Math.sin(now * 20)));
+      this.stroke.setStrokeWidth(Math.max(1, 3 * a.s));
+      const h = (b.x - a.x) * 0.15;
+      c.drawOval(Skia.XYWHRect(a.x, a.y - h / 2, b.x - a.x, h), this.stroke);
+    }
+    this.groundShadow(c, rel, o.x, 0.35, cam, alpha * 0.8);
+
+    const bob = Math.sin(now * 5 + o.z) * 0.06;
+    project(vp, rel, o.x - 0.38, 1.25 + bob, cam, a);
+    project(vp, rel, o.x + 0.38, 0.95 + bob, cam, b);
+    const cx = (a.x + b.x) / 2;
+    const cy = (a.y + b.y) / 2;
+    const w = b.x - a.x;
+    const h = b.y - a.y;
+    const lw = Math.max(1, 2 * a.s);
+
+    // rotor arms
+    this.stroke.setColor(Skia.Color(colors.textSecondary));
+    this.stroke.setAlphaf(0.8 * alpha);
+    this.stroke.setStrokeWidth(lw);
+    c.drawLine(a.x - w * 0.15, a.y - h * 0.2, b.x + w * 0.15, a.y - h * 0.2, this.stroke);
+    const spin = Math.abs(Math.sin(now * 40)) * w * 0.22;
+    this.stroke.setColor(Skia.Color(colors.cyan));
+    this.stroke.setAlphaf(0.7 * alpha);
+    c.drawLine(a.x - w * 0.15 - spin, a.y - h * 0.35, a.x - w * 0.15 + spin, a.y - h * 0.35, this.stroke);
+    c.drawLine(b.x + w * 0.15 - spin, a.y - h * 0.35, b.x + w * 0.15 + spin, a.y - h * 0.35, this.stroke);
+
+    // body
+    const body = Skia.XYWHRect(a.x, a.y, w, h);
+    this.fill.setColor(Skia.Color('#1C1236'));
+    this.fill.setAlphaf(alpha);
+    c.drawOval(body, this.fill);
+    this.pinkNeon.glow.setStrokeWidth(lw * 3);
+    this.pinkNeon.glow.setAlphaf(0.8 * alpha);
+    this.pinkNeon.core.setStrokeWidth(lw);
+    this.pinkNeon.core.setAlphaf(alpha);
+    c.drawOval(body, this.pinkNeon.glow);
+    c.drawOval(body, this.pinkNeon.core);
+
+    // eye
+    this.glowFill.setColor(Skia.Color(colors.pink));
+    this.glowFill.setAlphaf(0.9 * alpha);
+    c.drawCircle(cx, cy, h * 0.42, this.glowFill);
+    this.fill.setColor(Skia.Color('#FFFFFF'));
+    c.drawCircle(cx, cy, h * 0.16, this.fill);
+  }
+
+  private drawPlayer(c: SkCanvas, state: GameState, cam: number, now: number) {
+    const { vp, a } = this;
+    const p = state.player;
+    const look = this.look;
+    project(vp, 0, p.x, 0, cam, a);
+    const groundX = a.x;
+    const groundY = a.y;
+    project(vp, 0, p.x, p.y, cam, a);
+    const baseX = a.x;
+    const baseY = a.y;
+    const W = vp.laneWidth;
+    const H = vp.unitHeight * 1.75;
+    const sliding = isSliding(p);
+    const airborne = !p.grounded;
+    const crashed = state.phase !== 'running';
+
+    // shadow
+    const shrink = 1 / (1 + p.y * 0.35);
+    this.shadow.setAlphaf(0.6 * shrink);
+    c.drawOval(Skia.XYWHRect(groundX - W * 0.22 * shrink, groundY - W * 0.05, W * 0.44 * shrink, W * 0.1), this.shadow);
+
+    // light trail: remembers recent hip positions, streams toward the camera
+    const hipY = baseY - H * (sliding ? 0.25 : 0.45);
+    this.trailHead = (this.trailHead + 1) % TRAIL_LENGTH;
+    this.trailX[this.trailHead] = baseX;
+    this.trailY[this.trailHead] = hipY;
+    this.trailCount = Math.min(TRAIL_LENGTH, this.trailCount + 1);
+    if (!crashed) {
+      this.glow.setColor(Skia.Color(look.primary));
+      this.stroke.setColor(Skia.Color(look.primary));
+      for (let i = 1; i < this.trailCount; i++) {
+        const i0 = (this.trailHead - i + 1 + TRAIL_LENGTH) % TRAIL_LENGTH;
+        const i1 = (this.trailHead - i + TRAIL_LENGTH) % TRAIL_LENGTH;
+        const k = 1 - i / this.trailCount;
+        const spread = H * 0.06;
+        const y0 = this.trailY[i0] + (i - 1) * spread;
+        const y1 = this.trailY[i1] + i * spread;
+        this.glow.setStrokeWidth(W * 0.16 * k);
+        this.glow.setAlphaf(0.35 * k);
+        c.drawLine(this.trailX[i0], y0, this.trailX[i1], y1, this.glow);
+        this.stroke.setStrokeWidth(W * 0.035 * k);
+        this.stroke.setAlphaf(0.8 * k);
+        c.drawLine(this.trailX[i0], y0, this.trailX[i1], y1, this.stroke);
+      }
+    }
+
+    c.save();
+    if (crashed) {
+      const t = Math.min(1, state.crashTime / 0.35);
+      c.translate(baseX, baseY);
+      c.rotate((p.x >= 0 ? -1 : 1) * 28 * t, 0, 0);
+      c.translate(-baseX, -baseY);
+    }
+    if (sliding) {
+      c.translate(baseX, baseY);
+      c.scale(1.12, 0.52);
+      c.translate(-baseX, -baseY);
+    }
+    if (crashed && Math.floor(now * 30) % 3 === 0) {
+      // flicker
+      c.restore();
+      return;
+    }
+
+    const phase = p.runPhase;
+    const legL = airborne ? 0.6 : Math.sin(phase);
+    const legR = airborne ? 0.6 : Math.sin(phase + Math.PI);
+    const hip = baseY - H * 0.46;
+    const shoulder = baseY - H * 0.8;
+    const bodyW = W * 0.36;
+    const limb = W * 0.11;
+
+    const dark = '#14142E';
+    // legs (from behind the lifted foot rises and shortens)
+    for (const [side, lift] of [
+      [-1, legL],
+      [1, legR],
+    ] as const) {
+      const fx = baseX + side * bodyW * 0.28;
+      const fy = baseY - Math.max(0, lift) * H * 0.16 - (airborne ? H * 0.1 : 0);
+      const hx = baseX + side * bodyW * 0.22;
+      const kx = (hx + fx) / 2 + side * limb * 0.35;
+      const ky = (hip + fy) / 2 - Math.max(0, lift) * H * 0.04;
+      this.stroke.setColor(Skia.Color(dark));
+      this.stroke.setAlphaf(1);
+      this.stroke.setStrokeWidth(limb);
+      c.drawLine(hx, hip, kx, ky, this.stroke);
+      c.drawLine(kx, ky, fx, fy, this.stroke);
+      this.stroke.setColor(Skia.Color(look.primary));
+      this.stroke.setStrokeWidth(limb * 0.25);
+      c.drawLine(hx, hip, kx, ky, this.stroke);
+      c.drawLine(kx, ky, fx, fy, this.stroke);
+      // shoe glow
+      this.glowFill.setColor(Skia.Color(look.primary));
+      this.glowFill.setAlphaf(0.9);
+      c.drawCircle(fx, fy, limb * 0.6, this.glowFill);
+    }
+
+    // arms swing opposite to legs
+    for (const [side, swing] of [
+      [-1, legR],
+      [1, legL],
+    ] as const) {
+      const sx = baseX + side * bodyW * 0.48;
+      const hx = sx + side * bodyW * 0.18;
+      const hy = airborne ? shoulder - H * 0.12 : shoulder + H * 0.28 - swing * H * 0.1;
+      this.stroke.setColor(Skia.Color(dark));
+      this.stroke.setAlphaf(1);
+      this.stroke.setStrokeWidth(limb * 0.85);
+      c.drawLine(sx, shoulder + H * 0.03, hx, hy, this.stroke);
+      this.stroke.setColor(Skia.Color(look.primary));
+      this.stroke.setStrokeWidth(limb * 0.22);
+      c.drawLine(sx, shoulder + H * 0.03, hx, hy, this.stroke);
+    }
+
+    // torso
+    const bob = airborne ? 0 : Math.abs(Math.sin(phase)) * H * 0.02;
+    this.neonRect(
+      c,
+      baseX - bodyW / 2,
+      shoulder - bob,
+      baseX + bodyW / 2,
+      hip + H * 0.03 - bob,
+      dark,
+      1,
+      this.cyanNeon,
+      2,
+      1,
+      bodyW * 0.3,
+    );
+    // backpack with thruster light
+    const packW = bodyW * 0.55;
+    const packTop = shoulder + H * 0.05 - bob;
+    const packH = H * 0.2;
+    this.fill.setColor(Skia.Color('#1F1F45'));
+    this.fill.setAlphaf(1);
+    c.drawRRect(
+      Skia.RRectXY(Skia.XYWHRect(baseX - packW / 2, packTop, packW, packH), packW * 0.2, packW * 0.2),
+      this.fill,
+    );
+    const pulse = 0.7 + 0.3 * Math.sin(now * 12);
+    this.glowFill.setColor(Skia.Color(look.accent));
+    this.glowFill.setAlphaf(pulse);
+    c.drawCircle(baseX, packTop + packH * 0.62, packW * 0.22, this.glowFill);
+    this.fill.setColor(Skia.Color('#FFFFFF'));
+    c.drawCircle(baseX, packTop + packH * 0.62, packW * 0.09, this.fill);
+
+    // head + wraparound visor glow
+    const headR = W * 0.105;
+    const headY = shoulder - headR * 1.05 - bob;
+    this.fill.setColor(Skia.Color(dark));
+    c.drawCircle(baseX, headY, headR, this.fill);
+    this.cyanNeon.core.setStrokeWidth(1.5);
+    this.cyanNeon.core.setAlphaf(0.7);
+    c.drawCircle(baseX, headY, headR, this.cyanNeon.core);
+    const visor = Skia.RRectXY(
+      Skia.XYWHRect(baseX - headR * 1.08, headY - headR * 0.25, headR * 2.16, headR * 0.5),
+      headR * 0.25,
+      headR * 0.25,
+    );
+    this.glowFill.setColor(Skia.Color(look.primary));
+    this.glowFill.setAlphaf(0.9);
+    c.drawRRect(visor, this.glowFill);
+    this.fill.setColor(Skia.Color(look.primary));
+    c.drawRRect(visor, this.fill);
+    c.restore();
+  }
+
+  /** Displaced horizontal slices + colour bars right after a crash. */
+  private drawGlitch(c: SkCanvas, state: GameState) {
+    const vp = this.vp;
+    const k = 1 - state.crashTime / (CRASH_DURATION * 0.6);
+    this.glitch.setBlendMode(BlendMode.Plus);
+    for (let i = 0; i < 6; i++) {
+      const y = Math.random() * vp.height;
+      const h = 4 + Math.random() * 26;
+      this.glitch.setColor(Skia.Color(i % 2 ? colors.cyan : colors.pink));
+      this.glitch.setAlphaf(0.25 * k);
+      c.drawRect(Skia.XYWHRect((Math.random() - 0.5) * 40, y, vp.width, h), this.glitch);
+    }
+    this.glitch.setColor(Skia.Color(colors.pink));
+    this.glitch.setAlphaf(0.12 * k);
+    c.drawRect(this.bounds, this.glitch);
+  }
+}
