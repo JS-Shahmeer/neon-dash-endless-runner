@@ -12,6 +12,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { CoinBalance } from '../src/components/CoinCounter';
 import { NeonButton } from '../src/components/NeonButton';
 import { GameView } from '../src/game/GameView';
 import { useProgressStore } from '../src/store/progressStore';
@@ -19,6 +20,7 @@ import { colors, fonts, spacing } from '../src/theme';
 
 export default function Home() {
   const best = useProgressStore((s) => s.bestScore);
+  const balance = useProgressStore((s) => s.coins);
   // stop the attract-mode loop while the game screen is on top
   const [focused, setFocused] = useState(true);
   useFocusEffect(
@@ -52,6 +54,9 @@ export default function Home() {
       <GameView runId={0} demo paused={!focused} />
       <View style={styles.scrim} pointerEvents="none" />
       <SafeAreaView style={styles.safe}>
+        <View style={styles.topBar}>
+          <CoinBalance value={balance} />
+        </View>
         <Animated.View entering={FadeInDown.duration(600)} style={styles.titleWrap}>
           <Animated.Text style={[styles.title, styles.titleGlow, flickerStyle]}>NEON</Animated.Text>
           <Animated.Text style={[styles.title, styles.titlePink, flickerStyle]}>DASH</Animated.Text>
@@ -73,7 +78,8 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bgDeep },
   scrim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(11, 11, 31, 0.25)' },
   safe: { flex: 1, alignItems: 'center', justifyContent: 'space-between', paddingVertical: spacing.xl },
-  titleWrap: { alignItems: 'center', marginTop: spacing.xl },
+  topBar: { alignSelf: 'stretch', flexDirection: 'row', justifyContent: 'flex-end', paddingHorizontal: spacing.md },
+  titleWrap: { alignItems: 'center' },
   title: { fontFamily: fonts.heading, fontSize: 64, letterSpacing: 8, lineHeight: 72 },
   titleGlow: {
     color: colors.cyan,

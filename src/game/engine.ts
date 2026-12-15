@@ -1,18 +1,35 @@
 import { ChunkGenerator } from './chunkGenerator';
 import {
+  BODY_HEIGHT,
+  BODY_HEIGHT_SLIDING,
+  COIN_PICKUP_X,
+  COIN_PICKUP_Z,
+  COIN_POOL_SIZE,
   DESPAWN_BEHIND,
   DRONE_MOVE_END,
   DRONE_MOVE_START,
+  GRACE_TIME,
+  HOVERBOARD_DURATION,
+  JETPACK_CLIMB,
+  JETPACK_HEIGHT,
   LANES,
   LOW_BARRIER_HEIGHT,
+  MAGNET_PULL_SPEED,
+  MAGNET_RANGE_Z,
   PLAYER_DEPTH,
   POOL_SIZE,
+  POWERUP_BASE,
+  POWERUP_LEVEL_BONUS,
+  POWERUP_POOL_SIZE,
+  REVIVE_CLEAR_AHEAD,
+  REVIVE_GRACE_TIME,
   SPEED_MAX,
   SPEED_RAMP_SECONDS,
   SPEED_START,
   START_CLEARANCE,
   VIEW_DISTANCE,
 } from './constants';
+import { createCoin, resetCoin, type Coin } from './entities/Coin';
 import { createObstacle, resetObstacle, type Obstacle } from './entities/Obstacle';
 import {
   createPlayer,
@@ -20,16 +37,19 @@ import {
   jump,
   moveLane,
   slide,
+  startFlying,
+  stopFlying,
   updatePlayer,
   type Player,
 } from './entities/Player';
+import { createPowerUp, resetPowerUp, type PowerUp, type PowerUpKind } from './entities/PowerUp';
 import { Pool } from './pool';
 import { createRng } from './rng';
 
 export type Phase = 'running' | 'crashing' | 'over';
-export type Action = 'left' | 'right' | 'jump' | 'slide';
+export type Action = 'left' | 'right' | 'jump' | 'slide' | 'hoverboard';
 
-/** Things that happened this step; the UI layer turns them into sound/haptics. */
+/** Things that happened this step; the UI layer turns them into sound/haptics/effects. */
 export type GameEvents = {
   crashed: boolean;
   jumped: boolean;
@@ -37,6 +57,30 @@ export type GameEvents = {
   laneChanged: boolean;
   landed: boolean;
   bumped: boolean;
+  /** Coins picked up this step (already multiplied). */
+  coins: number;
+  powerUp: PowerUpKind | null;
+  /** A shield or hoverboard absorbed a crash. */
+  saved: 'shield' | 'hoverboard' | null;
+  revived: boolean;
+};
+
+/** Seconds left on each timed effect (0 = off). */
+export type Effects = {
+  magnet: number;
+  jetpack: number;
+  multiplier: number;
+  hoverboard: number;
+  shield: boolean;
+};
+
+export type UpgradeLevels = { magnet: number; jetpack: number; multiplier: number };
+
+export type GameOptions = {
+  demo?: boolean;
+  upgrades?: UpgradeLevels;
+  /** Hoverboards the player owns at the start of the run. */
+  hoverboards?: number;
 };
 
 export type GameState = {
@@ -47,9 +91,21 @@ export type GameState = {
   speed: number;
   difficulty: number;
   score: number;
+  scoreExact: number;
+  /** Coins collected this run (after multiplier). */
+  coins: number;
   player: Player;
   obstacles: Pool<Obstacle>;
+  coinPool: Pool<Coin>;
+  powerUps: Pool<PowerUp>;
   generator: ChunkGenerator;
+  effects: Effects;
+  /** Full duration of each timed effect, for HUD rings. */
+  durations: Record<'magnet' | 'jetpack' | 'multiplier' | 'hoverboard', number>;
+  hoverboards: number;
+  /** Seconds of invulnerability left (after a save, revive or jetpack landing). */
+  grace: number;
+  revived: boolean;
   /** Seconds since the crash, drives shake/glitch. */
   crashTime: number;
   /** Obstacle the player hit, for the crash effect. */
@@ -57,6 +113,8 @@ export type GameState = {
   events: GameEvents;
   /** Attract mode for the Home screen: no obstacles, never crashes. */
   demo: boolean;
+  skyCoinZ: number;
+  skyLane: number;
 };
 
 export const CRASH_DURATION = 1.0;
@@ -68,10 +126,19 @@ const emptyEvents = (): GameEvents => ({
   laneChanged: false,
   landed: false,
   bumped: false,
+  coins: 0,
+  powerUp: null,
+  saved: null,
+  revived: false,
 });
 
-export function createGame(seed = Date.now(), opts: { demo?: boolean } = {}): GameState {
+export function powerUpDuration(kind: keyof typeof POWERUP_BASE, level: number) {
+  return POWERUP_BASE[kind] * (1 + POWERUP_LEVEL_BONUS * level);
+}
+
+export function createGame(seed = Date.now(), opts: GameOptions = {}): GameState {
   const rng = createRng(seed);
+  const up = opts.upgrades ?? { magnet: 0, jetpack: 0, multiplier: 0 };
   return {
     phase: 'running',
     time: 0,
@@ -79,13 +146,29 @@ export function createGame(seed = Date.now(), opts: { demo?: boolean } = {}): Ga
     speed: SPEED_START,
     difficulty: 0,
     score: 0,
+    scoreExact: 0,
+    coins: 0,
     player: createPlayer(),
     obstacles: new Pool(POOL_SIZE, createObstacle),
+    coinPool: new Pool(COIN_POOL_SIZE, createCoin),
+    powerUps: new Pool(POWERUP_POOL_SIZE, createPowerUp),
     generator: new ChunkGenerator(rng, START_CLEARANCE),
+    effects: { magnet: 0, jetpack: 0, multiplier: 0, hoverboard: 0, shield: false },
+    durations: {
+      magnet: powerUpDuration('magnet', up.magnet),
+      jetpack: powerUpDuration('jetpack', up.jetpack),
+      multiplier: powerUpDuration('multiplier', up.multiplier),
+      hoverboard: HOVERBOARD_DURATION,
+    },
+    hoverboards: opts.hoverboards ?? 0,
+    grace: 0,
+    revived: false,
     crashTime: 0,
     crashedInto: null,
     events: emptyEvents(),
     demo: opts.demo ?? false,
+    skyCoinZ: 0,
+    skyLane: 0,
   };
 }
 
@@ -95,6 +178,10 @@ export function speedAt(time: number) {
 
 export function difficultyAt(time: number) {
   return Math.min(1, time / 150);
+}
+
+export function multiplier(state: GameState) {
+  return state.effects.multiplier > 0 ? 2 : 1;
 }
 
 export function applyAction(state: GameState, action: Action) {
@@ -116,7 +203,36 @@ export function applyAction(state: GameState, action: Action) {
     case 'slide':
       if (slide(p)) ev.slid = true;
       break;
+    case 'hoverboard':
+      if (state.hoverboards > 0 && state.effects.hoverboard <= 0) {
+        state.hoverboards--;
+        state.effects.hoverboard = state.durations.hoverboard;
+        ev.powerUp = 'hoverboard';
+      }
+      break;
   }
+}
+
+function activatePowerUp(state: GameState, kind: PowerUp['kind']) {
+  const fx = state.effects;
+  switch (kind) {
+    case 'magnet':
+      fx.magnet = state.durations.magnet;
+      break;
+    case 'multiplier':
+      fx.multiplier = state.durations.multiplier;
+      break;
+    case 'shield':
+      fx.shield = true;
+      break;
+    case 'jetpack':
+      fx.jetpack = state.durations.jetpack;
+      startFlying(state.player, JETPACK_HEIGHT);
+      state.skyCoinZ = state.distance + 12;
+      state.skyLane = state.player.lane;
+      break;
+  }
+  state.events.powerUp = kind;
 }
 
 function spawnRows(state: GameState) {
@@ -127,8 +243,35 @@ function spawnRows(state: GameState) {
       const kind = row.cells[lane + 1];
       if (!kind) continue;
       const o = state.obstacles.acquire();
-      if (!o) return; // pool exhausted: skip, never allocate
+      if (!o) break; // pool exhausted: skip, never allocate
       resetObstacle(o, kind, lane, row.z, kind === 'drone' ? row.droneFrom[lane + 1] : lane);
+    }
+    for (const c of row.coins) {
+      const coin = state.coinPool.acquire();
+      if (!coin) break;
+      resetCoin(coin, c.lane, c.z, c.y);
+    }
+    if (row.powerUp) {
+      const pu = state.powerUps.acquire();
+      if (pu) resetPowerUp(pu, row.powerUp, row.safeLane, row.z);
+    }
+  }
+}
+
+/** While flying, lay a snaking trail of sky coins ahead of the runner. */
+function spawnSkyCoins(state: GameState) {
+  const ahead = state.distance + 55;
+  // stop early enough that the trail ends when the jetpack does
+  const endZ = state.distance + state.effects.jetpack * state.speed;
+  let i = 0;
+  while (state.skyCoinZ < ahead && state.skyCoinZ < endZ) {
+    const coin = state.coinPool.acquire();
+    if (!coin) return;
+    resetCoin(coin, state.skyLane, state.skyCoinZ, JETPACK_HEIGHT + 0.4);
+    state.skyCoinZ += 2.4;
+    if (++i % 7 === 0 || Math.floor(state.skyCoinZ / 2.4) % 9 === 0) {
+      const next = state.skyLane + (Math.random() < 0.5 ? -1 : 1);
+      state.skyLane = Math.max(-1, Math.min(1, next));
     }
   }
 }
@@ -144,11 +287,99 @@ export function collides(p: Player, o: Obstacle, distance: number): boolean {
     case 'low':
       return p.y < LOW_BARRIER_HEIGHT;
     case 'high':
-      return !isSliding(p);
+      return !isSliding(p) && p.y < 2.2;
     case 'block':
+      return p.y < 2.5;
     case 'drone':
-      return true;
+      return p.y < 2.2;
   }
+}
+
+function updateEffects(state: GameState, dt: number) {
+  const fx = state.effects;
+  const p = state.player;
+  fx.magnet = Math.max(0, fx.magnet - dt);
+  fx.multiplier = Math.max(0, fx.multiplier - dt);
+  fx.hoverboard = Math.max(0, fx.hoverboard - dt);
+  if (fx.jetpack > 0) {
+    fx.jetpack = Math.max(0, fx.jetpack - dt);
+    if (fx.jetpack === 0) {
+      stopFlying(p);
+      // grace covers the fall plus a moment to pick a lane
+      state.grace = Math.max(state.grace, GRACE_TIME + 0.6);
+    }
+  }
+  state.grace = Math.max(0, state.grace - dt);
+}
+
+function updateCoins(state: GameState, dt: number) {
+  const p = state.player;
+  const items = state.coinPool.items;
+  const magnet = state.effects.magnet > 0;
+  const bodyTop = p.y + (isSliding(p) ? BODY_HEIGHT_SLIDING : BODY_HEIGHT);
+  const mult = multiplier(state);
+  for (let i = 0; i < items.length; i++) {
+    const c = items[i];
+    if (!c.active) continue;
+    let rel = c.z - state.distance;
+    if (rel < -DESPAWN_BEHIND) {
+      state.coinPool.release(c);
+      continue;
+    }
+    if (magnet && rel > -1 && rel < MAGNET_RANGE_Z) c.pulled = true;
+    if (c.pulled) {
+      const k = Math.min(1, dt * 10);
+      c.x += (p.x - c.x) * k;
+      c.y += (p.y + 0.9 - c.y) * k;
+      c.z -= MAGNET_PULL_SPEED * dt;
+      rel = c.z - state.distance;
+    }
+    const reachX = c.pulled ? 0.9 : COIN_PICKUP_X;
+    if (
+      Math.abs(rel) < COIN_PICKUP_Z + (c.pulled ? 0.6 : 0) &&
+      Math.abs(c.x - p.x) < reachX &&
+      c.y > p.y - 0.5 &&
+      c.y < bodyTop + 0.2
+    ) {
+      state.coinPool.release(c);
+      state.coins += mult;
+      state.events.coins += mult;
+    }
+  }
+}
+
+function updatePowerUps(state: GameState) {
+  const p = state.player;
+  const items = state.powerUps.items;
+  for (let i = 0; i < items.length; i++) {
+    const pu = items[i];
+    if (!pu.active) continue;
+    const rel = pu.z - state.distance;
+    if (rel < -DESPAWN_BEHIND) {
+      state.powerUps.release(pu);
+      continue;
+    }
+    if (Math.abs(rel) < 1.1 && Math.abs(pu.x - p.x) < 0.6 && p.y < 2.4) {
+      state.powerUps.release(pu);
+      activatePowerUp(state, pu.kind);
+    }
+  }
+}
+
+/** Tries to absorb a crash with the shield, then the hoverboard. */
+function absorbCrash(state: GameState): boolean {
+  const fx = state.effects;
+  if (fx.shield) {
+    fx.shield = false;
+    state.events.saved = 'shield';
+  } else if (fx.hoverboard > 0) {
+    fx.hoverboard = 0;
+    state.events.saved = 'hoverboard';
+  } else {
+    return false;
+  }
+  state.grace = GRACE_TIME;
+  return true;
 }
 
 /** Advances the simulation by `dt` seconds. Pure logic, no rendering. */
@@ -177,13 +408,18 @@ export function step(state: GameState, dt: number) {
   state.speed = speedAt(state.time);
   state.difficulty = difficultyAt(state.time);
   state.distance += state.speed * dt;
-  state.score = Math.floor(state.distance);
+  state.scoreExact += state.speed * dt * multiplier(state);
+  state.score = Math.floor(state.scoreExact);
 
+  updateEffects(state, dt);
   const wasGrounded = p.grounded;
-  updatePlayer(p, dt, state.speed);
+  updatePlayer(p, dt, state.speed, JETPACK_CLIMB);
   if (!wasGrounded && p.grounded) ev.landed = true;
 
   spawnRows(state);
+  if (state.effects.jetpack > 0.5) spawnSkyCoins(state);
+  updateCoins(state, dt);
+  updatePowerUps(state);
 
   const items = state.obstacles.items;
   for (let i = 0; i < items.length; i++) {
@@ -198,7 +434,9 @@ export function step(state: GameState, dt: number) {
       const t = Math.min(1, Math.max(0, (DRONE_MOVE_START - rel) / (DRONE_MOVE_START - DRONE_MOVE_END)));
       o.x = o.fromLane + (o.lane - o.fromLane) * smooth(t);
     }
-    if (!o.passed && collides(p, o, state.distance)) {
+    if (!o.passed && state.grace <= 0 && collides(p, o, state.distance)) {
+      o.passed = true;
+      if (absorbCrash(state)) continue;
       state.phase = 'crashing';
       state.crashTime = 0;
       state.crashedInto = o;
@@ -209,8 +447,44 @@ export function step(state: GameState, dt: number) {
   }
 }
 
+export function canRevive(state: GameState) {
+  return state.phase !== 'running' && !state.revived && !state.demo;
+}
+
+/** Second chance: clears the obstacles around the runner and resumes. */
+export function revive(state: GameState): boolean {
+  if (!canRevive(state)) return false;
+  const items = state.obstacles.items;
+  for (let i = 0; i < items.length; i++) {
+    const o = items[i];
+    if (!o.active) continue;
+    const rel = o.z - state.distance;
+    if (rel > -DESPAWN_BEHIND && rel < REVIVE_CLEAR_AHEAD) state.obstacles.release(o);
+  }
+  const p = state.player;
+  p.y = 0;
+  p.vy = 0;
+  p.grounded = true;
+  p.flying = false;
+  p.slideTimer = 0;
+  p.x = p.lane;
+  p.switchT = 1;
+  state.effects.jetpack = 0;
+  state.phase = 'running';
+  state.crashTime = 0;
+  state.crashedInto = null;
+  state.speed = speedAt(state.time);
+  state.grace = REVIVE_GRACE_TIME;
+  state.revived = true;
+  state.events.revived = true;
+  return true;
+}
+
 /** Clears this frame's events once the UI layer has reacted to them. */
 export function clearEvents(state: GameState) {
   const ev = state.events;
-  ev.crashed = ev.jumped = ev.slid = ev.laneChanged = ev.landed = ev.bumped = false;
+  ev.crashed = ev.jumped = ev.slid = ev.laneChanged = ev.landed = ev.bumped = ev.revived = false;
+  ev.coins = 0;
+  ev.powerUp = null;
+  ev.saved = null;
 }

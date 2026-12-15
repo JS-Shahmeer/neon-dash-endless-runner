@@ -44,3 +44,38 @@ export const DRONE_MOVE_START = 70;
 export const DRONE_MOVE_END = 40;
 
 export const POOL_SIZE = 96;
+
+// ---- coins ----
+export const COIN_POOL_SIZE = 220;
+export const COIN_SPACING = 2.6;
+/** Height of a ground-level coin's centre. */
+export const COIN_HEIGHT = 0.55;
+/** Pickup radius in lane units (x) and depth units (z). */
+export const COIN_PICKUP_X = 0.45;
+export const COIN_PICKUP_Z = 0.9;
+/** Runner body height for coin pickups, standing vs sliding. */
+export const BODY_HEIGHT = 1.7;
+export const BODY_HEIGHT_SLIDING = 0.8;
+
+// ---- power-ups ----
+export const POWERUP_POOL_SIZE = 6;
+/** Base durations in seconds (before Shop upgrades). */
+export const POWERUP_BASE = {
+  magnet: 8,
+  jetpack: 6,
+  multiplier: 10,
+} as const;
+/** Each Shop level adds this fraction of the base duration (5 levels). */
+export const POWERUP_LEVEL_BONUS = 0.15;
+export const MAX_UPGRADE_LEVEL = 5;
+export const MAGNET_RANGE_Z = 22;
+export const MAGNET_PULL_SPEED = 38;
+export const JETPACK_HEIGHT = 4.6;
+export const JETPACK_CLIMB = 9; // units/s
+/** Invulnerability after a shield/hoverboard save, a revive, or a jetpack landing. */
+export const GRACE_TIME = 1.4;
+export const REVIVE_GRACE_TIME = 2.2;
+export const REVIVE_CLEAR_AHEAD = 35;
+export const HOVERBOARD_DURATION = 30;
+/** Seconds of travel between power-up pickups (randomised within range). */
+export const POWERUP_INTERVAL = [18, 30] as const;

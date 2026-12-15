@@ -19,3 +19,12 @@ export const gradients = {
 };
 
 export type ColorName = keyof typeof colors;
+
+/** Glow colour of each power-up (pickup orb, player effect and HUD ring). */
+export const powerUpColors = {
+  magnet: '#B266FF',
+  jetpack: '#FF8A00',
+  multiplier: colors.gold,
+  shield: colors.green,
+  hoverboard: colors.cyan,
+} as const;

@@ -20,6 +20,12 @@ Android will ask you to allow installing apps from your browser the first time.
 | ↑ | jump (over low barriers) |
 | ↓ | slide (under high gates); in the air it slams you down |
 
+Double-tap activates a stored hoverboard (survives one crash).
+
+Pickups on the track: **magnet** (pulls coins from every lane), **jetpack** (fly over everything along a sky
+coin trail), **2x** (doubles score and coins), **shield** (absorbs one crash). After a crash you can revive once
+per run for 50 coins.
+
 Full-height blocks and drones can only be dodged by changing lanes. Drones glide into a new lane while still far away and mark the lane they're heading for.
 
 ## Develop
@@ -56,7 +62,7 @@ during play. Obstacles come from a fixed object pool.
 
 ## Roadmap
 
-1. Playable runner + APK pipeline ← *current*
-2. Coins, score multiplier, revive, pause blur, power-ups
+1. Playable runner + APK pipeline ✓
+2. Coins, score multiplier, revive, pause blur, power-ups ✓
 3. Splash, Home, Shop, Characters, Missions, Settings with local saves
 4. Polish: parallax layers, particles, near-miss slow-mo, sounds, haptics, transitions

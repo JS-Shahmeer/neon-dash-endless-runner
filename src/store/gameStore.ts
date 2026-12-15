@@ -2,29 +2,64 @@ import { create } from 'zustand';
 
 import type { Phase } from '../game/engine';
 
+export type HudEffects = {
+  magnet: boolean;
+  jetpack: boolean;
+  multiplier: boolean;
+  hoverboard: boolean;
+  shield: boolean;
+};
+
+const noEffects: HudEffects = {
+  magnet: false,
+  jetpack: false,
+  multiplier: false,
+  hoverboard: false,
+  shield: false,
+};
+
 /**
  * UI-facing snapshot of the current run. The engine owns the real state; this
- * store is updated a few times per second for the HUD and overlays so React
+ * store is updated ~10 times per second for the HUD and overlays so React
  * never re-renders at 60 FPS.
  */
 type GameUiState = {
   phase: Phase;
   score: number;
+  coins: number;
+  hoverboards: number;
+  /** Which power-ups are currently on (for mounting HUD rings). */
+  effects: HudEffects;
+  canRevive: boolean;
   runId: number;
   isNewBest: boolean;
-  setHud: (score: number) => void;
-  setPhase: (phase: Phase) => void;
-  finishRun: (score: number, isNewBest: boolean) => void;
+  setHud: (hud: { score: number; coins: number; hoverboards: number; effects: HudEffects }) => void;
+  finishRun: (score: number, coins: number, isNewBest: boolean, canRevive: boolean) => void;
+  resumeRun: () => void;
   newRun: () => void;
 };
 
 export const useGameStore = create<GameUiState>()((set) => ({
   phase: 'running',
   score: 0,
+  coins: 0,
+  hoverboards: 0,
+  effects: noEffects,
+  canRevive: false,
   runId: 0,
   isNewBest: false,
-  setHud: (score) => set({ score }),
-  setPhase: (phase) => set({ phase }),
-  finishRun: (score, isNewBest) => set({ phase: 'over', score, isNewBest }),
-  newRun: () => set((s) => ({ phase: 'running', score: 0, isNewBest: false, runId: s.runId + 1 })),
+  setHud: (hud) => set(hud),
+  finishRun: (score, coins, isNewBest, canRevive) =>
+    set({ phase: 'over', score, coins, isNewBest, canRevive, effects: noEffects }),
+  resumeRun: () => set({ phase: 'running', canRevive: false }),
+  newRun: () =>
+    set((s) => ({
+      phase: 'running',
+      score: 0,
+      coins: 0,
+      effects: noEffects,
+      isNewBest: false,
+      canRevive: false,
+      runId: s.runId + 1,
+    })),
 }));

@@ -1,6 +1,19 @@
-import { LANES, ROW_TIME_MIN, ROW_TIME_START, type Lane } from './constants';
+import {
+  COIN_HEIGHT,
+  COIN_SPACING,
+  GRAVITY,
+  JUMP_VELOCITY,
+  LANES,
+  POWERUP_INTERVAL,
+  ROW_TIME_MIN,
+  ROW_TIME_START,
+  type Lane,
+} from './constants';
 import { isPassableInLane, type ObstacleKind } from './entities/Obstacle';
+import { PICKUP_KINDS, type PickupKind } from './entities/PowerUp';
 import type { Rng } from './rng';
+
+export type CoinSpec = { z: number; lane: number; y: number };
 
 export type Cell = ObstacleKind | null;
 
@@ -13,7 +26,13 @@ export type RowSpec = {
   droneFrom: [Lane, Lane, Lane];
   /** The lane that is guaranteed to be escapable in this row. */
   safeLane: Lane;
+  /** Coins in the stretch leading up to (and over) this row. */
+  coins: CoinSpec[];
+  /** A power-up pickup sitting in the safe lane at this row, if any. */
+  powerUp: PickupKind | null;
 };
+
+const AIRTIME = (2 * JUMP_VELOCITY) / GRAVITY;
 
 type Pattern = 'scatter' | 'wall' | 'hurdles' | 'drones' | 'slalom' | 'breather';
 
@@ -36,12 +55,16 @@ export class ChunkGenerator {
   private patternRowsLeft = 0;
   private pattern: Pattern = 'breather';
   nextZ: number;
+  private prevZ: number;
+  private nextPowerUpZ: number;
 
   constructor(
     private rng: Rng,
     startZ: number,
   ) {
     this.nextZ = startZ;
+    this.prevZ = 4;
+    this.nextPowerUpZ = startZ + 140;
   }
 
   /** Difficulty 0..1 → seconds between rows. */
@@ -150,9 +173,78 @@ export class ChunkGenerator {
     this.prevSafeCell = cells[idx(safe)];
 
     const z = this.nextZ;
+    const prevZ = this.prevZ;
+    this.prevZ = z;
     // Spacing is in seconds of travel; pad 8% because speed keeps rising
     // between spawn time and arrival.
     this.nextZ += speed * 1.08 * ChunkGenerator.rowTime(difficulty) * spacing;
-    return { z, cells, droneFrom, safeLane: safe };
+
+    let powerUp: PickupKind | null = null;
+    if (z >= this.nextPowerUpZ && cells[idx(safe)] === null) {
+      powerUp = rng.pick(PICKUP_KINDS);
+      const [lo, hi] = POWERUP_INTERVAL;
+      this.nextPowerUpZ = z + speed * (lo + rng.next() * (hi - lo));
+    }
+    const coins = this.placeCoins(prevZ, z, safe, cells[idx(safe)], speed, powerUp !== null);
+    return { z, cells, droneFrom, safeLane: safe, coins, powerUp };
+  }
+
+  /**
+   * Coins only ever go on the guaranteed-safe path (or in an obstacle-free
+   * breather), so collecting them never forces an unavoidable crash.
+   */
+  private placeCoins(
+    prevZ: number,
+    z: number,
+    safe: Lane,
+    safeCell: Cell,
+    speed: number,
+    hasPowerUp: boolean,
+  ): CoinSpec[] {
+    const rng = this.rng;
+    const coins: CoinSpec[] = [];
+    // keep clear of the previous row's blocks (they are 2.4 deep)
+    const start = prevZ + 2.6;
+
+    if (this.pattern === 'breather' && rng.chance(0.8)) {
+      // zigzag across all lanes through an empty stretch
+      let lane = rng.pick(LANES) as number;
+      let dir = lane === 1 ? -1 : 1;
+      let i = 0;
+      for (let cz = start; cz < z - 2.6; cz += COIN_SPACING, i++) {
+        coins.push({ z: cz, lane, y: COIN_HEIGHT });
+        if (i % 2 === 1) {
+          lane += dir;
+          if (lane === 1 || lane === -1) dir = -dir;
+        }
+      }
+      return coins;
+    }
+
+    if (safeCell === 'low') {
+      // arc that traces the jump over the barrier
+      const half = (speed * AIRTIME) / 2;
+      for (let d = -half * 0.75; d <= half * 0.75 + 0.01; d += COIN_SPACING) {
+        const t = (d + half) / speed;
+        const y = JUMP_VELOCITY * t - (GRAVITY / 2) * t * t + COIN_HEIGHT * 0.6;
+        coins.push({ z: z + d, lane: safe, y });
+      }
+      return coins;
+    }
+
+    if (safeCell === 'high') {
+      // low line you collect while sliding under the gate
+      for (let d = -3 * COIN_SPACING; d <= COIN_SPACING; d += COIN_SPACING) {
+        coins.push({ z: z + d, lane: safe, y: 0.4 });
+      }
+      return coins;
+    }
+
+    if (!rng.chance(0.65)) return coins;
+    const end = hasPowerUp ? z - 3 : z;
+    for (let cz = Math.max(start, end - 8 * COIN_SPACING); cz <= end; cz += COIN_SPACING) {
+      coins.push({ z: cz, lane: safe, y: COIN_HEIGHT });
+    }
+    return coins;
   }
 }

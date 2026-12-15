@@ -18,6 +18,9 @@ export type Player = {
   y: number;
   vy: number;
   grounded: boolean;
+  /** Jetpack flight: hovers at a target height, gravity off. */
+  flying: boolean;
+  flyHeight: number;
   slideTimer: number; // > 0 while sliding
   /** Accumulates while running; drives the leg animation. */
   runPhase: number;
@@ -34,6 +37,8 @@ export function createPlayer(): Player {
     y: 0,
     vy: 0,
     grounded: true,
+    flying: false,
+    flyHeight: 0,
     slideTimer: 0,
     runPhase: 0,
     jumps: 0,
@@ -53,7 +58,7 @@ export function moveLane(p: Player, dir: -1 | 1): boolean {
 }
 
 export function jump(p: Player): boolean {
-  if (!p.grounded) return false;
+  if (!p.grounded || p.flying) return false;
   p.slideTimer = 0;
   p.vy = JUMP_VELOCITY;
   p.grounded = false;
@@ -62,6 +67,7 @@ export function jump(p: Player): boolean {
 }
 
 export function slide(p: Player): boolean {
+  if (p.flying) return false;
   if (!p.grounded) {
     // Swipe down in the air: slam down and slide on landing.
     p.vy = Math.min(p.vy, FAST_FALL_VELOCITY);
@@ -78,7 +84,20 @@ export function isSliding(p: Player): boolean {
   return p.slideTimer > 0 && p.grounded;
 }
 
-export function updatePlayer(p: Player, dt: number, speed: number) {
+export function startFlying(p: Player, height: number) {
+  p.flying = true;
+  p.flyHeight = height;
+  p.grounded = false;
+  p.slideTimer = 0;
+  p.vy = 0;
+}
+
+export function stopFlying(p: Player) {
+  p.flying = false;
+  p.vy = 0;
+}
+
+export function updatePlayer(p: Player, dt: number, speed: number, climbRate = 9) {
   if (p.switchT < 1) {
     p.switchT = Math.min(1, p.switchT + dt / LANE_SWITCH_TIME);
     p.x = p.fromX + (p.lane - p.fromX) * easeOutCubic(p.switchT);
@@ -86,7 +105,10 @@ export function updatePlayer(p: Player, dt: number, speed: number) {
     p.x = p.lane;
   }
 
-  if (!p.grounded) {
+  if (p.flying) {
+    const diff = p.flyHeight - p.y;
+    p.y += Math.sign(diff) * Math.min(Math.abs(diff), climbRate * dt);
+  } else if (!p.grounded) {
     p.vy -= GRAVITY * dt;
     p.y += p.vy * dt;
     if (p.y <= 0) {

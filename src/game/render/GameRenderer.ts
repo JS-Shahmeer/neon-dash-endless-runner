@@ -8,17 +8,34 @@ import {
   type SkPicture,
 } from '@shopify/react-native-skia';
 
-import { colors } from '../../theme/colors';
+import { colors, powerUpColors } from '../../theme/colors';
 import { VIEW_DISTANCE } from '../constants';
 import { CRASH_DURATION, type GameState } from '../engine';
+import type { Coin } from '../entities/Coin';
 import type { Obstacle } from '../entities/Obstacle';
 import { isSliding } from '../entities/Player';
+import type { PowerUp } from '../entities/PowerUp';
+import { drawPowerIcon } from './icons';
 import { makeNeon, makePaint, type NeonStroke } from './paints';
 import { makeViewport, project, type Projected, type Viewport } from './projection';
 
 const GRID_SPACING = 4;
 const TRAIL_LENGTH = 16;
 const NEAR_Z = -3;
+const MAX_PARTICLES = 96;
+
+type Particle = {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  size: number;
+  color: string;
+  /** shards are drawn as short streaks */
+  shard: boolean;
+};
 
 export type RunnerLook = {
   /** Visor + suit trim + trail colour. */
@@ -45,6 +62,24 @@ export class GameRenderer {
   private c: Projected = { x: 0, y: 0, s: 0 };
   private d: Projected = { x: 0, y: 0, s: 0 };
   private sorted: Obstacle[] = [];
+  private sortedCoins: Coin[] = [];
+  private sortedPowerUps: PowerUp[] = [];
+  private particles: Particle[] = Array.from({ length: MAX_PARTICLES }, () => ({
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    life: 0,
+    maxLife: 1,
+    size: 2,
+    color: '#fff',
+    shard: false,
+  }));
+  private lastNow = 0;
+  private iconStroke = makePaint('#FFFFFF', { stroke: 2 });
+  private coinFill = makePaint(colors.gold);
+  private coinInner = makePaint('#B8860B', { stroke: 1.5 });
+  private coinGlow = makePaint(colors.gold, { alpha: 0.5, blur: 6 });
   private trailX = new Float32Array(TRAIL_LENGTH);
   private trailY = new Float32Array(TRAIL_LENGTH);
   private trailHead = 0;
@@ -191,6 +226,67 @@ export class GameRenderer {
     return rec.finishRecordingAsPicture();
   }
 
+  /** Screen position of the runner's hips, for effects. */
+  private playerAnchor(state: GameState) {
+    const p = state.player;
+    project(this.vp, 0, p.x, p.y + 0.9, state.player.x * 0.35, this.a);
+    return this.a;
+  }
+
+  private emit(x: number, y: number, count: number, color: string, speed: number, shard = false) {
+    let n = 0;
+    for (const pt of this.particles) {
+      if (pt.life > 0) continue;
+      const ang = Math.random() * Math.PI * 2;
+      const v = speed * (0.4 + Math.random() * 0.6);
+      pt.x = x;
+      pt.y = y;
+      pt.vx = Math.cos(ang) * v;
+      pt.vy = Math.sin(ang) * v - speed * 0.3;
+      pt.maxLife = pt.life = 0.35 + Math.random() * 0.35;
+      pt.size = shard ? 6 + Math.random() * 8 : 1.5 + Math.random() * 2.5;
+      pt.color = color;
+      pt.shard = shard;
+      if (++n >= count) return;
+    }
+  }
+
+  /** Reacts to this frame's engine events with particles. Call before clearEvents. */
+  handleEvents(state: GameState) {
+    const ev = state.events;
+    if (!ev.coins && !ev.powerUp && !ev.saved) return;
+    const at = this.playerAnchor(state);
+    const W = this.vp.laneWidth;
+    if (ev.coins) this.emit(at.x, at.y - W * 0.2, 7, colors.gold, W * 2.2);
+    if (ev.powerUp) this.emit(at.x, at.y, 26, powerUpColors[ev.powerUp], W * 3.5);
+    if (ev.saved) {
+      const color = ev.saved === 'shield' ? powerUpColors.shield : powerUpColors.hoverboard;
+      this.emit(at.x, at.y, 22, color, W * 4.5, true);
+      this.emit(at.x, at.y, 20, '#FFFFFF', W * 3);
+    }
+  }
+
+  private drawParticles(c: SkCanvas, dt: number) {
+    for (const pt of this.particles) {
+      if (pt.life <= 0) continue;
+      pt.life -= dt;
+      pt.vy += 900 * dt * (pt.shard ? 1 : 0.4);
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      const k = Math.max(0, pt.life / pt.maxLife);
+      if (pt.shard) {
+        this.stroke.setColor(Skia.Color(pt.color));
+        this.stroke.setAlphaf(k);
+        this.stroke.setStrokeWidth(2.5);
+        c.drawLine(pt.x, pt.y, pt.x - pt.vx * 0.03, pt.y - pt.vy * 0.03, this.stroke);
+      } else {
+        this.glowFill.setColor(Skia.Color(pt.color));
+        this.glowFill.setAlphaf(k);
+        c.drawCircle(pt.x, pt.y, pt.size * (0.5 + k), this.glowFill);
+      }
+    }
+  }
+
   /** Records one frame. */
   draw(state: GameState, now: number): SkPicture {
     const c = this.recorder.beginRecording(this.bounds);
@@ -205,9 +301,13 @@ export class GameRenderer {
       shakeY = (Math.random() * 2 - 1) * amp;
     }
 
+    const dt = this.lastNow ? Math.min(0.05, Math.max(0, now - this.lastNow)) : 1 / 60;
+    this.lastNow = now;
+
     c.save();
     c.translate(shakeX, shakeY);
     this.drawWorld(c, state, now);
+    this.drawParticles(c, dt);
     c.restore();
 
     if (crashing && state.crashTime < CRASH_DURATION * 0.6) this.drawGlitch(c, state);
@@ -294,42 +394,123 @@ export class GameRenderer {
     );
   }
 
-  private drawObstacles(c: SkCanvas, state: GameState, cam: number, now: number) {
-    const sorted = this.sorted;
-    sorted.length = 0;
-    const items = state.obstacles.items;
-    for (let i = 0; i < items.length; i++) if (items[i].active) sorted.push(items[i]);
-    // far to near (painter's algorithm); insertion sort, list is nearly sorted
-    for (let i = 1; i < sorted.length; i++) {
-      const o = sorted[i];
+  /** Sorts far-to-near in place (insertion sort: lists are nearly sorted already). */
+  private static sortByZ<T extends { z: number }>(list: T[]) {
+    for (let i = 1; i < list.length; i++) {
+      const o = list[i];
       let j = i - 1;
-      while (j >= 0 && sorted[j].z < o.z) {
-        sorted[j + 1] = sorted[j];
+      while (j >= 0 && list[j].z < o.z) {
+        list[j + 1] = list[j];
         j--;
       }
-      sorted[j + 1] = o;
+      list[j + 1] = o;
     }
+  }
 
-    for (const o of sorted) {
-      const rel = o.z - state.distance;
-      if (rel > VIEW_DISTANCE || rel < NEAR_Z + 0.5) continue;
-      // fade in from the horizon
-      const fade = Math.min(1, (VIEW_DISTANCE - rel) / 25);
-      switch (o.kind) {
-        case 'low':
-          this.drawLowBarrier(c, o, rel, cam, fade);
-          break;
-        case 'high':
-          this.drawHighGate(c, o, rel, cam, fade);
-          break;
-        case 'block':
-          this.drawBlock(c, o, rel, cam, fade);
-          break;
-        case 'drone':
-          this.drawDrone(c, o, rel, cam, fade, now);
-          break;
-      }
+  private static collect<T extends { active: boolean; z: number }>(items: T[], out: T[]) {
+    out.length = 0;
+    for (let i = 0; i < items.length; i++) if (items[i].active) out.push(items[i]);
+    GameRenderer.sortByZ(out);
+  }
+
+  /** Obstacles, coins and pickups merged far-to-near (painter's algorithm). */
+  private drawObstacles(c: SkCanvas, state: GameState, cam: number, now: number) {
+    const obs = this.sorted;
+    const coins = this.sortedCoins;
+    const pus = this.sortedPowerUps;
+    GameRenderer.collect(state.obstacles.items, obs);
+    GameRenderer.collect(state.coinPool.items, coins);
+    GameRenderer.collect(state.powerUps.items, pus);
+
+    let i = 0;
+    let j = 0;
+    let k = 0;
+    const NONE = -Infinity;
+    while (i < obs.length || j < coins.length || k < pus.length) {
+      const zo = i < obs.length ? obs[i].z : NONE;
+      const zc = j < coins.length ? coins[j].z : NONE;
+      const zp = k < pus.length ? pus[k].z : NONE;
+      if (zo >= zc && zo >= zp) this.drawObstacle(c, obs[i++], state, cam, now);
+      else if (zc >= zp) this.drawCoin(c, coins[j++], state, cam, now);
+      else this.drawPickup(c, pus[k++], state, cam, now);
     }
+  }
+
+  private drawObstacle(c: SkCanvas, o: Obstacle, state: GameState, cam: number, now: number) {
+    const rel = o.z - state.distance;
+    if (rel > VIEW_DISTANCE || rel < NEAR_Z + 0.5) return;
+    // fade in from the horizon
+    const fade = Math.min(1, (VIEW_DISTANCE - rel) / 25);
+    switch (o.kind) {
+      case 'low':
+        this.drawLowBarrier(c, o, rel, cam, fade);
+        break;
+      case 'high':
+        this.drawHighGate(c, o, rel, cam, fade);
+        break;
+      case 'block':
+        this.drawBlock(c, o, rel, cam, fade);
+        break;
+      case 'drone':
+        this.drawDrone(c, o, rel, cam, fade, now);
+        break;
+    }
+  }
+
+  /** Spinning gold coin with a soft glow. */
+  private drawCoin(c: SkCanvas, coin: Coin, state: GameState, cam: number, now: number) {
+    const rel = coin.z - state.distance;
+    if (rel > VIEW_DISTANCE * 0.8 || rel < NEAR_Z + 1) return;
+    const { a, vp } = this;
+    const alpha = Math.min(1, (VIEW_DISTANCE * 0.8 - rel) / 20);
+    project(vp, rel, coin.x, coin.y, cam, a);
+    const r = vp.laneWidth * 0.12 * a.s;
+    if (r < 0.8) return;
+    const spin = Math.cos(now * 5 + coin.z * 0.35);
+    const w = r * Math.max(0.18, Math.abs(spin));
+    this.coinGlow.setAlphaf(0.55 * alpha);
+    c.drawCircle(a.x, a.y, r * 1.5, this.coinGlow);
+    const oval = Skia.XYWHRect(a.x - w, a.y - r, w * 2, r * 2);
+    this.coinFill.setAlphaf(alpha);
+    c.drawOval(oval, this.coinFill);
+    this.coinInner.setAlphaf(alpha);
+    this.coinInner.setStrokeWidth(Math.max(0.8, r * 0.18));
+    c.drawOval(Skia.XYWHRect(a.x - w * 0.6, a.y - r * 0.6, w * 1.2, r * 1.2), this.coinInner);
+    if (spin > 0.3) {
+      this.fill.setColor(Skia.Color('#FFFFFF'));
+      this.fill.setAlphaf(0.7 * alpha);
+      c.drawCircle(a.x - w * 0.35, a.y - r * 0.4, r * 0.18, this.fill);
+    }
+  }
+
+  /** Floating power-up orb: coloured halo, rotating frame and white glyph. */
+  private drawPickup(c: SkCanvas, pu: PowerUp, state: GameState, cam: number, now: number) {
+    const rel = pu.z - state.distance;
+    if (rel > VIEW_DISTANCE || rel < NEAR_Z + 1) return;
+    const { a, vp } = this;
+    const color = powerUpColors[pu.kind];
+    const alpha = Math.min(1, (VIEW_DISTANCE - rel) / 25);
+    this.groundShadow(c, rel, pu.x, 0.3, cam, alpha);
+    const bob = Math.sin(now * 3 + pu.z) * 0.12;
+    project(vp, rel, pu.x, 1.0 + bob, cam, a);
+    const r = vp.laneWidth * 0.26 * a.s;
+    if (r < 1) return;
+    this.glowFill.setColor(Skia.Color(color));
+    this.glowFill.setAlphaf(0.6 * alpha);
+    c.drawCircle(a.x, a.y, r * 1.25, this.glowFill);
+    this.fill.setColor(Skia.Color('#120A2A'));
+    this.fill.setAlphaf(0.85 * alpha);
+    c.drawCircle(a.x, a.y, r, this.fill);
+    // rotating diamond frame
+    c.save();
+    c.rotate((now * 90) % 360, a.x, a.y);
+    this.stroke.setColor(Skia.Color(color));
+    this.stroke.setAlphaf(alpha);
+    this.stroke.setStrokeWidth(Math.max(1, r * 0.1));
+    c.drawRect(Skia.XYWHRect(a.x - r * 0.78, a.y - r * 0.78, r * 1.56, r * 1.56), this.stroke);
+    c.restore();
+    this.iconStroke.setAlphaf(alpha);
+    drawPowerIcon(c, pu.kind, a.x, a.y, r * 0.62, this.iconStroke);
   }
 
   private groundShadow(c: SkCanvas, rel: number, x: number, halfW: number, cam: number, alpha: number) {
@@ -563,7 +744,9 @@ export class GameRenderer {
     project(vp, 0, p.x, 0, cam, a);
     const groundX = a.x;
     const groundY = a.y;
-    project(vp, 0, p.x, p.y, cam, a);
+    const fx = state.effects;
+    const hovering = fx.hoverboard > 0;
+    project(vp, 0, p.x, p.y + (hovering ? 0.22 : 0), cam, a);
     const baseX = a.x;
     const baseY = a.y;
     const W = vp.laneWidth;
@@ -584,8 +767,9 @@ export class GameRenderer {
     this.trailY[this.trailHead] = hipY;
     this.trailCount = Math.min(TRAIL_LENGTH, this.trailCount + 1);
     if (!crashed) {
-      this.glow.setColor(Skia.Color(look.primary));
-      this.stroke.setColor(Skia.Color(look.primary));
+      const trailColor = fx.multiplier > 0 ? colors.gold : look.primary;
+      this.glow.setColor(Skia.Color(trailColor));
+      this.stroke.setColor(Skia.Color(trailColor));
       for (let i = 1; i < this.trailCount; i++) {
         const i0 = (this.trailHead - i + 1 + TRAIL_LENGTH) % TRAIL_LENGTH;
         const i1 = (this.trailHead - i + TRAIL_LENGTH) % TRAIL_LENGTH;
@@ -602,6 +786,32 @@ export class GameRenderer {
       }
     }
 
+    // magnet field: pulsing ring around the feet
+    if (fx.magnet > 0 && !crashed) {
+      const pulse = (now * 1.6) % 1;
+      this.stroke.setColor(Skia.Color(powerUpColors.magnet));
+      this.stroke.setStrokeWidth(2.5);
+      for (const off of [0, 0.5]) {
+        const t = (pulse + off) % 1;
+        this.stroke.setAlphaf(0.8 * (1 - t));
+        const rw = W * (0.3 + t * 0.9);
+        c.drawOval(Skia.XYWHRect(groundX - rw, groundY - rw * 0.18, rw * 2, rw * 0.36), this.stroke);
+      }
+    }
+    // hoverboard deck under the feet
+    if (hovering && !crashed) {
+      const deck = Skia.RRectXY(Skia.XYWHRect(baseX - W * 0.3, baseY - W * 0.02, W * 0.6, W * 0.09), W * 0.045, W * 0.045);
+      this.glowFill.setColor(Skia.Color(powerUpColors.hoverboard));
+      this.glowFill.setAlphaf(0.5 + 0.3 * Math.sin(now * 10));
+      c.drawOval(Skia.XYWHRect(baseX - W * 0.32, baseY + W * 0.06, W * 0.64, W * 0.08), this.glowFill);
+      this.fill.setColor(Skia.Color('#1F1F45'));
+      this.fill.setAlphaf(1);
+      c.drawRRect(deck, this.fill);
+      this.cyanNeon.core.setStrokeWidth(2);
+      this.cyanNeon.core.setAlphaf(1);
+      c.drawRRect(deck, this.cyanNeon.core);
+    }
+
     c.save();
     if (crashed) {
       const t = Math.min(1, state.crashTime / 0.35);
@@ -614,7 +824,8 @@ export class GameRenderer {
       c.scale(1.12, 0.52);
       c.translate(-baseX, -baseY);
     }
-    if (crashed && Math.floor(now * 30) % 3 === 0) {
+    const blinking = crashed || (state.grace > 0 && fx.jetpack <= 0);
+    if (blinking && Math.floor(now * 30) % 3 === 0) {
       // flicker
       c.restore();
       return;
@@ -721,6 +932,50 @@ export class GameRenderer {
     c.drawRRect(visor, this.glowFill);
     this.fill.setColor(Skia.Color(look.primary));
     c.drawRRect(visor, this.fill);
+
+    // jetpack flames from the backpack
+    if (fx.jetpack > 0) {
+      const flameY = packTop + packH;
+      for (const side of [-1, 1]) {
+        const fxX = baseX + side * packW * 0.28;
+        const len = H * (0.22 + Math.random() * 0.12);
+        const pb = this.pb;
+        pb.reset();
+        pb.moveTo(fxX - packW * 0.16, flameY);
+        pb.lineTo(fxX, flameY + len);
+        pb.lineTo(fxX + packW * 0.16, flameY);
+        pb.close();
+        const flame = pb.detach();
+        this.glowFill.setColor(Skia.Color(powerUpColors.jetpack));
+        this.glowFill.setAlphaf(0.9);
+        c.drawPath(flame, this.glowFill);
+        this.fill.setColor(Skia.Color(colors.gold));
+        c.save();
+        c.translate(fxX, flameY);
+        c.scale(0.5, 0.55);
+        c.translate(-fxX, -flameY);
+        c.drawPath(flame, this.fill);
+        c.restore();
+      }
+    }
+
+    // shield bubble
+    if (fx.shield) {
+      const cy = baseY - H * 0.5;
+      const r = H * 0.62;
+      const wobble = 1 + 0.03 * Math.sin(now * 6);
+      this.fill.setColor(Skia.Color(powerUpColors.shield));
+      this.fill.setAlphaf(0.08);
+      c.drawCircle(baseX, cy, r * wobble, this.fill);
+      this.glow.setColor(Skia.Color(powerUpColors.shield));
+      this.glow.setStrokeWidth(6);
+      this.glow.setAlphaf(0.6);
+      c.drawCircle(baseX, cy, r * wobble, this.glow);
+      this.stroke.setColor(Skia.Color(powerUpColors.shield));
+      this.stroke.setStrokeWidth(1.5);
+      this.stroke.setAlphaf(0.9);
+      c.drawCircle(baseX, cy, r * wobble, this.stroke);
+    }
     c.restore();
   }
 
