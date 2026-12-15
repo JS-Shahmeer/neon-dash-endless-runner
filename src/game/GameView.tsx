@@ -21,6 +21,7 @@ import {
   type Action,
   type GameState,
 } from './engine';
+import { getCharacter } from './catalog';
 import { playFeedback } from './feedback';
 import { GameRenderer } from './render/GameRenderer';
 
@@ -75,10 +76,11 @@ export function GameView({ runId, paused = false, demo = false, blurred = false,
     if (!size || size.w !== width || size.h !== height) setSize({ w: width, h: height });
   };
 
+  const characterId = useProgressStore((s) => s.selectedCharacter);
   useEffect(() => {
     if (!size) return;
-    renderer.current = new GameRenderer(size.w, size.h);
-  }, [size]);
+    renderer.current = new GameRenderer(size.w, size.h, getCharacter(characterId));
+  }, [size, characterId]);
 
   // new run
   useEffect(() => {

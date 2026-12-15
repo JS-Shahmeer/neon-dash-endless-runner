@@ -30,7 +30,12 @@ export default function RootLayout() {
         }}
       >
         <Stack.Screen name="index" />
+        <Stack.Screen name="home" />
         <Stack.Screen name="game" options={{ gestureEnabled: false, animation: 'fade' }} />
+        <Stack.Screen name="shop" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="characters" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="missions" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="settings" options={{ animation: 'slide_from_right' }} />
       </Stack>
     </GestureHandlerRootView>
   );

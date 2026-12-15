@@ -47,7 +47,7 @@ npm run web
 ## Layout
 
 ```
-app/                 Expo Router screens (Home, Game)
+app/                 Expo Router screens (Splash, Home, Game, Shop, Characters, Missions, Settings)
 src/game/            engine: loop, collision, chunk generator, pooling (pure TS, tested)
 src/game/entities/   Player, Obstacle
 src/game/render/     Skia renderer: projection, paints, GameRenderer
@@ -64,5 +64,5 @@ during play. Obstacles come from a fixed object pool.
 
 1. Playable runner + APK pipeline ✓
 2. Coins, score multiplier, revive, pause blur, power-ups ✓
-3. Splash, Home, Shop, Characters, Missions, Settings with local saves
+3. Splash, Home, Shop, Characters, Missions, Settings with local saves ✓
 4. Polish: parallax layers, particles, near-miss slow-mo, sounds, haptics, transitions

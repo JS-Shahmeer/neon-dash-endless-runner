@@ -96,6 +96,8 @@ export class GameRenderer {
   private edgeNeon: NeonStroke;
   private pinkNeon: NeonStroke;
   private cyanNeon: NeonStroke;
+  /** Suit outline in the selected runner's colour. */
+  private lookNeon: NeonStroke;
   private shadow: SkPaint;
   private fill = makePaint('#000');
   private stroke = makePaint('#000', { stroke: 2 });
@@ -136,6 +138,7 @@ export class GameRenderer {
     this.edgeNeon = makeNeon(colors.pink, 3, 0.8);
     this.pinkNeon = makeNeon(colors.pink, 2.5);
     this.cyanNeon = makeNeon(colors.cyan, 2);
+    this.lookNeon = makeNeon(look.primary, 2);
     this.shadow = makePaint('#000', { alpha: 0.55, blur: 6 });
 
     this.background = this.buildBackground();
@@ -143,6 +146,7 @@ export class GameRenderer {
 
   setLook(look: RunnerLook) {
     this.look = look;
+    this.lookNeon = makeNeon(look.primary, 2);
   }
 
   /** Sky, synthwave sun and city skyline: static, so recorded once. */
@@ -892,7 +896,7 @@ export class GameRenderer {
       hip + H * 0.03 - bob,
       dark,
       1,
-      this.cyanNeon,
+      this.lookNeon,
       2,
       1,
       bodyW * 0.3,
@@ -919,9 +923,9 @@ export class GameRenderer {
     const headY = shoulder - headR * 1.05 - bob;
     this.fill.setColor(Skia.Color(dark));
     c.drawCircle(baseX, headY, headR, this.fill);
-    this.cyanNeon.core.setStrokeWidth(1.5);
-    this.cyanNeon.core.setAlphaf(0.7);
-    c.drawCircle(baseX, headY, headR, this.cyanNeon.core);
+    this.lookNeon.core.setStrokeWidth(1.5);
+    this.lookNeon.core.setAlphaf(0.7);
+    c.drawCircle(baseX, headY, headR, this.lookNeon.core);
     const visor = Skia.RRectXY(
       Skia.XYWHRect(baseX - headR * 1.08, headY - headR * 0.25, headR * 2.16, headR * 0.5),
       headR * 0.25,
