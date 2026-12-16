@@ -116,6 +116,7 @@ export function GameView({ runId, paused = false, demo = false, blurred = false,
     let last = 0;
     let hudTimer = 0;
     let reported = false;
+    let fxWasActive = true;
     const { setHud, finishRun } = useGameStore.getState();
 
     const frame = (ts: number) => {
@@ -136,7 +137,11 @@ export function GameView({ runId, paused = false, demo = false, blurred = false,
       picture.value = r.draw(g, now);
       if (g.demo) return;
 
-      if (fxProgress) {
+      const fxNow = g.effects;
+      const anyFx = fxNow.magnet > 0 || fxNow.jetpack > 0 || fxNow.multiplier > 0 || fxNow.hoverboard > 0;
+      // only push timer updates to the UI thread while a power-up is running (plus one final zero)
+      if (fxProgress && (anyFx || fxWasActive)) {
+        fxWasActive = anyFx;
         const fx = g.effects;
         const d = g.durations;
         fxProgress.value = {

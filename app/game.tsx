@@ -1,7 +1,15 @@
 import { router } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import Animated, { FadeIn, FadeInDown, FadeOut, useSharedValue, ZoomIn } from 'react-native-reanimated';
+import Animated, {
+  FadeIn,
+  FadeInDown,
+  FadeOut,
+  useSharedValue,
+  ZoomIn,
+  type SharedValue,
+} from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { CoinCounter, SpinningCoin } from '../src/components/CoinCounter';
@@ -19,9 +27,18 @@ import { colors, fonts, spacing } from '../src/theme';
 const RING_ORDER: PowerUpKind[] = ['shield', 'hoverboard', 'jetpack', 'magnet', 'multiplier'];
 
 export default function GameScreen() {
-  const { phase, score, coins, runId, effects, hoverboards, newRun } = useGameStore();
+  // Only what the screen layout needs: the live HUD numbers live in <Hud /> so the
+  // game view isn't re-rendered every time the score ticks.
+  const { phase, runId, newRun } = useGameStore(
+    useShallow((s) => ({ phase: s.phase, runId: s.runId, newRun: s.newRun })),
+  );
   const [paused, setPaused] = useState(false);
-  const fxProgress = useSharedValue<FxProgress>({ magnet: 0, jetpack: 0, multiplier: 0, hoverboard: 0 });
+  const fxProgress = useSharedValue<FxProgress>({
+    magnet: 0,
+    jetpack: 0,
+    multiplier: 0,
+    hoverboard: 0,
+  });
   const controller = useRef<GameController>(null);
 
   // fresh run whenever the screen opens
@@ -40,32 +57,7 @@ export default function GameScreen() {
     <View style={styles.root}>
       <GameView ref={controller} runId={runId} paused={isPaused} blurred={isPaused} fxProgress={fxProgress} />
 
-      {phase === 'running' && !isPaused && (
-        <SafeAreaView style={styles.hud} pointerEvents="box-none">
-          <View style={styles.hudRow} pointerEvents="box-none">
-            <Pressable hitSlop={12} onPress={() => setPaused(true)} style={styles.pauseBtn}>
-              <View style={styles.pauseBar} />
-              <View style={styles.pauseBar} />
-            </Pressable>
-            <Text style={styles.score}>{score.toLocaleString()}</Text>
-            <CoinCounter value={coins} />
-          </View>
-
-          <View style={styles.rings} pointerEvents="none">
-            {RING_ORDER.filter((k) => effects[k]).map((k) => (
-              <PowerUpRing key={k} kind={k} progress={fxProgress} />
-            ))}
-          </View>
-
-          {hoverboards > 0 && !effects.hoverboard && (
-            <View style={styles.board} pointerEvents="none">
-              <PowerUpRing kind="hoverboard" />
-              <Text style={styles.boardText}>×{hoverboards}</Text>
-              <Text style={styles.boardHint}>double-tap</Text>
-            </View>
-          )}
-        </SafeAreaView>
-      )}
+      {phase === 'running' && !isPaused && <Hud fxProgress={fxProgress} onPause={() => setPaused(true)} />}
 
       {isPaused && (
         <Animated.View entering={FadeIn.duration(150)} exiting={FadeOut.duration(120)} style={styles.overlay}>
@@ -92,8 +84,52 @@ export default function GameScreen() {
   );
 }
 
+const Hud = memo(function Hud({ fxProgress, onPause }: { fxProgress: SharedValue<FxProgress>; onPause: () => void }) {
+  const { score, coins, effects, hoverboards } = useGameStore(
+    useShallow((s) => ({
+      score: s.score,
+      coins: s.coins,
+      effects: s.effects,
+      hoverboards: s.hoverboards,
+    })),
+  );
+  return (
+    <SafeAreaView style={styles.hud} pointerEvents="box-none">
+      <View style={styles.hudRow} pointerEvents="box-none">
+        <Pressable hitSlop={12} onPress={onPause} style={styles.pauseBtn}>
+          <View style={styles.pauseBar} />
+          <View style={styles.pauseBar} />
+        </Pressable>
+        <Text style={styles.score}>{score.toLocaleString()}</Text>
+        <CoinCounter value={coins} />
+      </View>
+
+      <View style={styles.rings} pointerEvents="none">
+        {RING_ORDER.filter((k) => effects[k]).map((k) => (
+          <PowerUpRing key={k} kind={k} progress={fxProgress} />
+        ))}
+      </View>
+
+      {hoverboards > 0 && !effects.hoverboard && (
+        <View style={styles.board} pointerEvents="none">
+          <PowerUpRing kind="hoverboard" />
+          <Text style={styles.boardText}>×{hoverboards}</Text>
+          <Text style={styles.boardHint}>double-tap</Text>
+        </View>
+      )}
+    </SafeAreaView>
+  );
+});
+
 function GameOver({ onRevive, onAgain }: { onRevive: () => void; onAgain: () => void }) {
-  const { score, coins, isNewBest, canRevive } = useGameStore();
+  const { score, coins, isNewBest, canRevive } = useGameStore(
+    useShallow((s) => ({
+      score: s.score,
+      coins: s.coins,
+      isNewBest: s.isNewBest,
+      canRevive: s.canRevive,
+    })),
+  );
   const best = useProgressStore((s) => s.bestScore);
   const balance = useProgressStore((s) => s.coins);
   const shownScore = useCountUp(score, 1100, 250);
@@ -175,7 +211,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 6,
   },
-  pauseBar: { width: 5, height: 16, borderRadius: 2, backgroundColor: colors.cyan },
+  pauseBar: {
+    width: 5,
+    height: 16,
+    borderRadius: 2,
+    backgroundColor: colors.cyan,
+  },
   rings: { position: 'absolute', left: spacing.md, top: 120, gap: spacing.sm },
   board: {
     position: 'absolute',
@@ -186,8 +227,16 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     opacity: 0.85,
   },
-  boardText: { color: colors.cyan, fontFamily: fonts.headingBold, fontSize: 16 },
-  boardHint: { color: colors.textSecondary, fontFamily: fonts.body, fontSize: 12 },
+  boardText: {
+    color: colors.cyan,
+    fontFamily: fonts.headingBold,
+    fontSize: 16,
+  },
+  boardHint: {
+    color: colors.textSecondary,
+    fontFamily: fonts.body,
+    fontSize: 12,
+  },
   overlay: {
     ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(11, 11, 31, 0.55)',
@@ -203,7 +252,12 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
     ...glow(colors.pink, 12),
   },
-  scoreBlock: { alignItems: 'center', justifyContent: 'center', minHeight: 110, minWidth: 260 },
+  scoreBlock: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 110,
+    minWidth: 260,
+  },
   newBest: {
     color: colors.gold,
     fontFamily: fonts.heading,
@@ -217,8 +271,18 @@ const styles = StyleSheet.create({
     fontSize: 52,
     ...glow(colors.cyan, 10),
   },
-  earned: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: spacing.xs },
-  earnedText: { color: colors.gold, fontFamily: fonts.headingBold, fontSize: 20, ...glow(colors.gold, 8) },
+  earned: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: spacing.xs,
+  },
+  earnedText: {
+    color: colors.gold,
+    fontFamily: fonts.headingBold,
+    fontSize: 20,
+    ...glow(colors.gold, 8),
+  },
   bestLine: {
     color: colors.textSecondary,
     fontFamily: fonts.headingMedium,
