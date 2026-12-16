@@ -6,8 +6,11 @@ import {
   type SkCanvas,
   type SkFont,
   type SkPaint,
+  type SkImage,
   type SkPicture,
+  type SkRect,
 } from '@shopify/react-native-skia';
+import { PixelRatio } from 'react-native';
 
 import { colors, powerUpColors } from '../../theme/colors';
 import { VIEW_DISTANCE } from '../constants';
@@ -17,7 +20,7 @@ import type { Obstacle } from '../entities/Obstacle';
 import { isSliding } from '../entities/Player';
 import type { PowerUp } from '../entities/PowerUp';
 import { drawPowerIcon } from './icons';
-import { makeNeon, makePaint, type NeonStroke } from './paints';
+import { col, makeNeon, makePaint, type NeonStroke } from './paints';
 import { makeViewport, project, type Projected, type Viewport } from './projection';
 
 const GRID_SPACING = 4;
@@ -29,6 +32,29 @@ const BUILDING_SPACING = 11;
 const LIGHT_SPACING = 14;
 
 /** Cheap deterministic hash → [0, 1) for procedural scenery. */
+/**
+ * Renders a picture once into a CPU bitmap at device resolution. Returns null
+ * if offscreen surfaces aren't available, in which case the picture is replayed.
+ */
+function rasterize(pic: SkPicture, rect: SkRect): SkImage | null {
+  try {
+    const scale = Math.min(3, PixelRatio.get());
+    const w = Math.ceil(rect.width * scale);
+    const h = Math.ceil(rect.height * scale);
+    const surface = Skia.Surface.MakeOffscreen(w, h) ?? Skia.Surface.Make(w, h);
+    if (!surface) return null;
+    const c = surface.getCanvas();
+    c.scale(scale, scale);
+    c.translate(-rect.x, -rect.y);
+    c.drawPicture(pic);
+    surface.flush();
+    const img = surface.makeImageSnapshot();
+    return img.makeNonTextureImage() ?? img;
+  } catch {
+    return null;
+  }
+}
+
 const hash = (n: number) => {
   const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
   return x - Math.floor(x);
@@ -67,12 +93,17 @@ export class GameRenderer {
   readonly vp: Viewport;
   private recorder = Skia.PictureRecorder();
   private bounds;
-  private background: SkPicture;
+  /** Sky, sun and skyline, drawn once and kept as a bitmap (replaying its blur every frame is slow). */
+  private background: SkImage | null = null;
+  private backgroundPic: SkPicture;
+  private bgRect;
   private pb = Skia.PathBuilder.Make();
   private a: Projected = { x: 0, y: 0, s: 0 };
   private b: Projected = { x: 0, y: 0, s: 0 };
   private c: Projected = { x: 0, y: 0, s: 0 };
   private d: Projected = { x: 0, y: 0, s: 0 };
+  private bgSrc: SkRect | null = null;
+  private bgPaint = makePaint('#000');
   private sorted: Obstacle[] = [];
   private sortedCoins: Coin[] = [];
   private sortedPowerUps: PowerUp[] = [];
@@ -106,14 +137,11 @@ export class GameRenderer {
   private windowPink = makePaint(colors.pink, { alpha: 0.7 });
   private windowGold = makePaint(colors.gold, { alpha: 0.6 });
   private pole = makePaint('#2A2450', { stroke: 2 });
-  private lampGlow = makePaint(colors.pink, { alpha: 0.8, blur: 8 });
-  private lampPool = makePaint(colors.pink, { alpha: 0.12, blur: 10 });
-  private textPaint = makePaint('#FFFFFF');
-  private textGlow = makePaint('#FFFFFF', { blur: 6 });
+    private textPaint = makePaint('#FFFFFF');
+  private textGlow = makePaint('#FFFFFF', { stroke: 4 });
   private iconStroke = makePaint('#FFFFFF', { stroke: 2 });
   private coinFill = makePaint(colors.gold);
   private coinInner = makePaint('#B8860B', { stroke: 1.5 });
-  private coinGlow = makePaint(colors.gold, { alpha: 0.5, blur: 6 });
   private trailX = new Float32Array(TRAIL_LENGTH);
   private trailY = new Float32Array(TRAIL_LENGTH);
   private trailHead = 0;
@@ -132,11 +160,12 @@ export class GameRenderer {
   private cyanNeon: NeonStroke;
   /** Suit outline in the selected runner's colour. */
   private lookNeon: NeonStroke;
-  private shadow: SkPaint;
   private fill = makePaint('#000');
   private stroke = makePaint('#000', { stroke: 2 });
-  private glow = makePaint('#000', { stroke: 6, blur: 5 });
-  private glowFill = makePaint('#000', { blur: 10 });
+  private glow = makePaint('#000', { stroke: 6 });
+  private glowFill = makePaint('#000');
+  /** Radial-gradient "soft dot" paints per colour: a cheap stand-in for blurred circles. */
+  private softPaints = new Map<string, SkPaint>();
   private glitch = makePaint(colors.pink, { alpha: 0.18 });
 
   constructor(width: number, height: number, look: RunnerLook = DEFAULT_LOOK) {
@@ -151,7 +180,7 @@ export class GameRenderer {
       Skia.Shader.MakeLinearGradient(
         Skia.Point(0, vp.horizonY),
         Skia.Point(0, height),
-        [Skia.Color('#2A0F55'), Skia.Color('#120A2C'), Skia.Color('#0D0D24')],
+        [col('#2A0F55'), col('#120A2C'), col('#0D0D24')],
         [0, 0.35, 1],
         TileMode.Clamp,
       ),
@@ -161,7 +190,7 @@ export class GameRenderer {
       Skia.Shader.MakeLinearGradient(
         Skia.Point(0, vp.horizonY - 2),
         Skia.Point(0, vp.horizonY + (vp.groundY - vp.horizonY) * 0.22),
-        [Skia.Color('#3A1466'), Skia.Color('rgba(26, 11, 61, 0)')],
+        [col('#3A1466'), col('rgba(26, 11, 61, 0)')],
         null,
         TileMode.Clamp,
       ),
@@ -173,22 +202,55 @@ export class GameRenderer {
     this.pinkNeon = makeNeon(colors.pink, 2.5);
     this.cyanNeon = makeNeon(colors.cyan, 2);
     this.lookNeon = makeNeon(look.primary, 2);
-    this.shadow = makePaint('#000', { alpha: 0.55, blur: 6 });
 
-    this.background = this.buildBackground();
+    this.backgroundPic = this.buildBackground();
+    this.bgRect = Skia.XYWHRect(-width * 0.25, 0, width * 1.5, height);
+    this.background = rasterize(this.backgroundPic, this.bgRect);
+    if (this.background) this.bgSrc = Skia.XYWHRect(0, 0, this.background.width(), this.background.height());
 
     this.vignette = makePaint('#000');
     this.vignette.setShader(
       Skia.Shader.MakeRadialGradient(
         Skia.Point(width / 2, height / 2),
         Math.max(width, height) * 0.7,
-        [Skia.Color('rgba(0,240,255,0)'), Skia.Color('rgba(0,240,255,0)'), Skia.Color('rgba(0,240,255,0.45)')],
+        [col('rgba(0,240,255,0)'), col('rgba(0,240,255,0)'), col('rgba(0,240,255,0.45)')],
         [0, 0.55, 1],
         TileMode.Clamp,
       ),
     );
-    this.building.setColor(Skia.Color('#160B30'));
-    this.buildingSide.setColor(Skia.Color('#0F0824'));
+    this.building.setColor(col('#160B30'));
+    this.buildingSide.setColor(col('#0F0824'));
+  }
+
+  private softPaint(color: string): SkPaint {
+    let p = this.softPaints.get(color);
+    if (!p) {
+      const c = col(color);
+      p = makePaint('#000');
+      p.setShader(
+        Skia.Shader.MakeRadialGradient(
+          Skia.Point(0, 0),
+          1,
+          [c, Float32Array.of(c[0], c[1], c[2], 0.45), Float32Array.of(c[0], c[1], c[2], 0)],
+          [0, 0.45, 1],
+          TileMode.Clamp,
+        ),
+      );
+      this.softPaints.set(color, p);
+    }
+    return p;
+  }
+
+  /** Soft glowing ellipse centred on (x, y) with radii rx, ry. No blur filter needed. */
+  private softDot(c: SkCanvas, x: number, y: number, rx: number, ry: number, color: string, alpha: number) {
+    if (rx <= 0.2 || ry <= 0.2 || alpha <= 0.01) return;
+    const p = this.softPaint(color);
+    p.setAlphaf(Math.min(1, alpha));
+    c.save();
+    c.translate(x, y);
+    c.scale(rx, ry);
+    c.drawCircle(0, 0, 1, p);
+    c.restore();
   }
 
   /** Font for floating "+1" and "NEAR MISS" pops (loaded asynchronously). */
@@ -228,10 +290,10 @@ export class GameRenderer {
       c.save();
       c.translate(p.x, p.y - rise);
       c.scale(scale, scale);
-      this.textGlow.setColor(Skia.Color(p.color));
-      this.textGlow.setAlphaf(alpha * 0.9);
+      this.textGlow.setColor(col(p.color));
+      this.textGlow.setAlphaf(alpha * 0.35);
       c.drawText(p.text, -w / 2, 0, this.textGlow, font);
-      this.textPaint.setColor(Skia.Color(p.big ? '#FFFFFF' : p.color));
+      this.textPaint.setColor(col(p.big ? '#FFFFFF' : p.color));
       this.textPaint.setAlphaf(alpha);
       c.drawText(p.text, -w / 2, 0, this.textPaint, font);
       c.restore();
@@ -256,7 +318,7 @@ export class GameRenderer {
       Skia.Shader.MakeLinearGradient(
         Skia.Point(0, 0),
         Skia.Point(0, hy),
-        [Skia.Color(colors.bgDeep), Skia.Color(colors.bgTop), Skia.Color('#3D1166')],
+        [col(colors.bgDeep), col(colors.bgTop), col('#3D1166')],
         [0, 0.6, 1],
         TileMode.Clamp,
       ),
@@ -282,7 +344,7 @@ export class GameRenderer {
       Skia.Shader.MakeLinearGradient(
         Skia.Point(0, sunCy - sunR),
         Skia.Point(0, sunCy + sunR * 0.4),
-        [Skia.Color(colors.gold), Skia.Color('#FF7A3D'), Skia.Color(colors.pink)],
+        [col(colors.gold), col('#FF7A3D'), col(colors.pink)],
         [0, 0.45, 1],
         TileMode.Clamp,
       ),
@@ -317,7 +379,7 @@ export class GameRenderer {
       x += bw + rnd() * w * 0.012;
     }
     // horizon glow line
-    const hglow = makeNeon(colors.pink, 1.5, 0.9);
+    const hglow = makeNeon(colors.pink, 1.5, 0.9, true);
     c.drawLine(-w * 0.25, hy, w * 1.25, hy, hglow.glow);
     c.drawLine(-w * 0.25, hy, w * 1.25, hy, hglow.core);
 
@@ -403,14 +465,13 @@ export class GameRenderer {
       pt.y += pt.vy * dt;
       const k = Math.max(0, pt.life / pt.maxLife);
       if (pt.shard) {
-        this.stroke.setColor(Skia.Color(pt.color));
+        this.stroke.setColor(col(pt.color));
         this.stroke.setAlphaf(k);
         this.stroke.setStrokeWidth(2.5);
         c.drawLine(pt.x, pt.y, pt.x - pt.vx * 0.03, pt.y - pt.vy * 0.03, this.stroke);
       } else {
-        this.glowFill.setColor(Skia.Color(pt.color));
-        this.glowFill.setAlphaf(k);
-        c.drawCircle(pt.x, pt.y, pt.size * (0.5 + k), this.glowFill);
+        const pr = pt.size * (0.5 + k) * 2.2;
+        this.softDot(c, pt.x, pt.y, pr, pr, pt.color, k);
       }
     }
   }
@@ -514,7 +575,7 @@ export class GameRenderer {
         this.building.setAlphaf(fade);
         c.drawRect(Skia.XYWHRect(left, fiTop, right - left, fiY0 - fiTop), this.building);
         // neon roof edge
-        this.stroke.setColor(Skia.Color(hash(id + 2) < 0.5 ? colors.pink : colors.violet));
+        this.stroke.setColor(col(hash(id + 2) < 0.5 ? colors.pink : colors.violet));
         this.stroke.setAlphaf(0.7 * fade);
         this.stroke.setStrokeWidth(Math.max(1, 2 * fi.s));
         c.drawLine(left, fiTop, right, fiTop, this.stroke);
@@ -566,14 +627,14 @@ export class GameRenderer {
         c.drawLine(bx, by, top.x, top.y, this.pole);
         c.drawLine(top.x, top.y, lamp.x, lamp.y, this.pole);
         // glowing lamp and its pool of light on the track
-        this.lampGlow.setColor(Skia.Color(color));
-        this.lampGlow.setAlphaf(0.9 * fade * beat);
-        c.drawCircle(lamp.x, lamp.y, Math.max(1.5, 7 * lamp.s), this.lampGlow);
+        const lr = Math.max(2.5, 16 * lamp.s);
+        this.softDot(c, lamp.x, lamp.y, lr, lr, color, 0.95 * fade * beat);
+        this.fill.setColor(col('#FFFFFF'));
+        this.fill.setAlphaf(0.8 * fade);
+        c.drawCircle(lamp.x, lamp.y, Math.max(0.8, 3 * lamp.s), this.fill);
         const pool = project(vp, rel, side * 1.2, 0, cam, a);
         const pw = vp.laneWidth * 0.9 * pool.s;
-        this.lampPool.setColor(Skia.Color(color));
-        this.lampPool.setAlphaf(0.16 * fade * beat);
-        c.drawOval(Skia.XYWHRect(pool.x - pw, pool.y - pw * 0.15, pw * 2, pw * 0.3), this.lampPool);
+        this.softDot(c, pool.x, pool.y, pw * 1.2, pw * 0.2, color, 0.3 * fade * beat);
       }
     }
   }
@@ -585,7 +646,8 @@ export class GameRenderer {
     c.drawRect(this.bounds, this.floor);
     c.save();
     c.translate(-cam * vp.width * 0.04, 0);
-    c.drawPicture(this.background);
+    if (this.background) c.drawImageRect(this.background, this.bgSrc!, this.bgRect, this.bgPaint);
+    else c.drawPicture(this.backgroundPic);
     c.restore();
 
     this.drawFloor(c, state, cam, now);
@@ -734,8 +796,7 @@ export class GameRenderer {
     if (r < 0.8) return;
     const spin = Math.cos(now * 5 + coin.z * 0.35);
     const w = r * Math.max(0.18, Math.abs(spin));
-    this.coinGlow.setAlphaf(0.55 * alpha);
-    c.drawCircle(a.x, a.y, r * 1.5, this.coinGlow);
+    this.softDot(c, a.x, a.y, r * 2.1, r * 2.1, colors.gold, 0.6 * alpha);
     const oval = Skia.XYWHRect(a.x - w, a.y - r, w * 2, r * 2);
     this.coinFill.setAlphaf(alpha);
     c.drawOval(oval, this.coinFill);
@@ -743,7 +804,7 @@ export class GameRenderer {
     this.coinInner.setStrokeWidth(Math.max(0.8, r * 0.18));
     c.drawOval(Skia.XYWHRect(a.x - w * 0.6, a.y - r * 0.6, w * 1.2, r * 1.2), this.coinInner);
     if (spin > 0.3) {
-      this.fill.setColor(Skia.Color('#FFFFFF'));
+      this.fill.setColor(col('#FFFFFF'));
       this.fill.setAlphaf(0.7 * alpha);
       c.drawCircle(a.x - w * 0.35, a.y - r * 0.4, r * 0.18, this.fill);
     }
@@ -761,16 +822,14 @@ export class GameRenderer {
     project(vp, rel, pu.x, 1.0 + bob, cam, a);
     const r = vp.laneWidth * 0.26 * a.s;
     if (r < 1) return;
-    this.glowFill.setColor(Skia.Color(color));
-    this.glowFill.setAlphaf(0.6 * alpha);
-    c.drawCircle(a.x, a.y, r * 1.25, this.glowFill);
-    this.fill.setColor(Skia.Color('#120A2A'));
+    this.softDot(c, a.x, a.y, r * 1.9, r * 1.9, color, 0.75 * alpha);
+    this.fill.setColor(col('#120A2A'));
     this.fill.setAlphaf(0.85 * alpha);
     c.drawCircle(a.x, a.y, r, this.fill);
     // rotating diamond frame
     c.save();
     c.rotate((now * 90) % 360, a.x, a.y);
-    this.stroke.setColor(Skia.Color(color));
+    this.stroke.setColor(col(color));
     this.stroke.setAlphaf(alpha);
     this.stroke.setStrokeWidth(Math.max(1, r * 0.1));
     c.drawRect(Skia.XYWHRect(a.x - r * 0.78, a.y - r * 0.78, r * 1.56, r * 1.56), this.stroke);
@@ -784,8 +843,7 @@ export class GameRenderer {
     project(vp, rel, x - halfW, 0, cam, a);
     project(vp, rel, x + halfW, 0, cam, b);
     const h = (b.x - a.x) * 0.16;
-    this.shadow.setAlphaf(0.55 * alpha);
-    c.drawOval(Skia.XYWHRect(a.x, a.y - h / 2, b.x - a.x, h), this.shadow);
+    this.softDot(c, (a.x + b.x) / 2, a.y, (b.x - a.x) * 0.6, h * 0.75, '#000000', 0.7 * alpha);
   }
 
   private neonRect(
@@ -803,7 +861,7 @@ export class GameRenderer {
   ) {
     const rect = Skia.XYWHRect(l, t, r - l, btm - t);
     const rr = Skia.RRectXY(rect, radius, radius);
-    this.fill.setColor(Skia.Color(fillColor));
+    this.fill.setColor(col(fillColor));
     this.fill.setAlphaf(fillAlpha * alpha);
     c.drawRRect(rr, this.fill);
     neon.glow.setStrokeWidth(width * 3);
@@ -823,7 +881,7 @@ export class GameRenderer {
     const lw = Math.max(1, 2.4 * a.s);
     // legs
     project(vp, rel, o.x, 0, cam, this.c);
-    this.stroke.setColor(Skia.Color(colors.pink));
+    this.stroke.setColor(col(colors.pink));
     this.stroke.setAlphaf(0.8 * alpha);
     this.stroke.setStrokeWidth(lw * 1.4);
     const legInset = (b.x - a.x) * 0.15;
@@ -838,7 +896,7 @@ export class GameRenderer {
     if (h < 3) return;
     c.save();
     c.clipRect(Skia.XYWHRect(l, t, r - l, h), ClipOp.Intersect, true);
-    this.stroke.setColor(Skia.Color(colors.pink));
+    this.stroke.setColor(col(colors.pink));
     this.stroke.setAlphaf(0.55 * alpha);
     this.stroke.setStrokeWidth(Math.max(1, h * 0.22));
     for (let x = l - h; x < r + h; x += h * 0.9) c.drawLine(x, btm, x + h, t, this.stroke);
@@ -859,7 +917,7 @@ export class GameRenderer {
     this.neonRect(c, a.x, a.y, b.x, b.y, colors.pink, 0.3, this.pinkNeon, lw, alpha, 3 * a.s);
     this.hazardStripes(c, a.x, a.y, b.x, b.y, alpha);
     // laser curtain hint underneath
-    this.stroke.setColor(Skia.Color(colors.pink));
+    this.stroke.setColor(col(colors.pink));
     this.stroke.setAlphaf(0.18 * alpha);
     this.stroke.setStrokeWidth(Math.max(1, lw * 0.6));
     const midY = b.y + (this.c.y - b.y) * 0.35;
@@ -895,7 +953,7 @@ export class GameRenderer {
       pb.lineTo(bx, bl.y);
       pb.close();
       const side = pb.detach();
-      this.fill.setColor(Skia.Color('#1A0B36'));
+      this.fill.setColor(col('#1A0B36'));
       this.fill.setAlphaf(alpha);
       c.drawPath(side, this.fill);
       this.pinkNeon.core.setStrokeWidth(lw * 0.6);
@@ -911,7 +969,7 @@ export class GameRenderer {
       pb.lineTo(btr.x, btr.y);
       pb.lineTo(bl.x, btr.y);
       pb.close();
-      this.fill.setColor(Skia.Color('#3A1766'));
+      this.fill.setColor(col('#3A1766'));
       this.fill.setAlphaf(alpha);
       c.drawPath(pb.detach(), this.fill);
     }
@@ -934,7 +992,7 @@ export class GameRenderer {
       alpha,
       fh * 0.04,
     );
-    this.stroke.setColor(Skia.Color(colors.pink));
+    this.stroke.setColor(col(colors.pink));
     this.stroke.setAlphaf(0.4 * alpha);
     this.stroke.setStrokeWidth(Math.max(1, lw * 0.8));
     for (let i = 0; i < 4; i++) {
@@ -955,7 +1013,7 @@ export class GameRenderer {
       // telegraph the destination lane
       project(vp, rel, o.lane - 0.4, 0, cam, a);
       project(vp, rel, o.lane + 0.4, 0, cam, b);
-      this.stroke.setColor(Skia.Color(colors.pink));
+      this.stroke.setColor(col(colors.pink));
       this.stroke.setAlphaf(0.5 * alpha * (0.6 + 0.4 * Math.sin(now * 20)));
       this.stroke.setStrokeWidth(Math.max(1, 3 * a.s));
       const h = (b.x - a.x) * 0.15;
@@ -973,19 +1031,19 @@ export class GameRenderer {
     const lw = Math.max(1, 2 * a.s);
 
     // rotor arms
-    this.stroke.setColor(Skia.Color(colors.textSecondary));
+    this.stroke.setColor(col(colors.textSecondary));
     this.stroke.setAlphaf(0.8 * alpha);
     this.stroke.setStrokeWidth(lw);
     c.drawLine(a.x - w * 0.15, a.y - h * 0.2, b.x + w * 0.15, a.y - h * 0.2, this.stroke);
     const spin = Math.abs(Math.sin(now * 40)) * w * 0.22;
-    this.stroke.setColor(Skia.Color(colors.cyan));
+    this.stroke.setColor(col(colors.cyan));
     this.stroke.setAlphaf(0.7 * alpha);
     c.drawLine(a.x - w * 0.15 - spin, a.y - h * 0.35, a.x - w * 0.15 + spin, a.y - h * 0.35, this.stroke);
     c.drawLine(b.x + w * 0.15 - spin, a.y - h * 0.35, b.x + w * 0.15 + spin, a.y - h * 0.35, this.stroke);
 
     // body
     const body = Skia.XYWHRect(a.x, a.y, w, h);
-    this.fill.setColor(Skia.Color('#1C1236'));
+    this.fill.setColor(col('#1C1236'));
     this.fill.setAlphaf(alpha);
     c.drawOval(body, this.fill);
     this.pinkNeon.glow.setStrokeWidth(lw * 3);
@@ -996,10 +1054,8 @@ export class GameRenderer {
     c.drawOval(body, this.pinkNeon.core);
 
     // eye
-    this.glowFill.setColor(Skia.Color(colors.pink));
-    this.glowFill.setAlphaf(0.9 * alpha);
-    c.drawCircle(cx, cy, h * 0.42, this.glowFill);
-    this.fill.setColor(Skia.Color('#FFFFFF'));
+    this.softDot(c, cx, cy, h * 0.7, h * 0.7, colors.pink, alpha);
+    this.fill.setColor(col('#FFFFFF'));
     c.drawCircle(cx, cy, h * 0.16, this.fill);
   }
 
@@ -1023,8 +1079,7 @@ export class GameRenderer {
 
     // shadow
     const shrink = 1 / (1 + p.y * 0.35);
-    this.shadow.setAlphaf(0.6 * shrink);
-    c.drawOval(Skia.XYWHRect(groundX - W * 0.22 * shrink, groundY - W * 0.05, W * 0.44 * shrink, W * 0.1), this.shadow);
+    this.softDot(c, groundX, groundY, W * 0.27 * shrink, W * 0.065, '#000000', 0.75 * shrink);
 
     // light trail: remembers recent hip positions, streams toward the camera
     const hipY = baseY - H * (sliding ? 0.25 : 0.45);
@@ -1034,8 +1089,8 @@ export class GameRenderer {
     this.trailCount = Math.min(TRAIL_LENGTH, this.trailCount + 1);
     if (!crashed) {
       const trailColor = fx.multiplier > 0 ? colors.gold : look.primary;
-      this.glow.setColor(Skia.Color(trailColor));
-      this.stroke.setColor(Skia.Color(trailColor));
+      this.glow.setColor(col(trailColor));
+      this.stroke.setColor(col(trailColor));
       for (let i = 1; i < this.trailCount; i++) {
         const i0 = (this.trailHead - i + 1 + TRAIL_LENGTH) % TRAIL_LENGTH;
         const i1 = (this.trailHead - i + TRAIL_LENGTH) % TRAIL_LENGTH;
@@ -1055,7 +1110,7 @@ export class GameRenderer {
     // magnet field: pulsing ring around the feet
     if (fx.magnet > 0 && !crashed) {
       const pulse = (now * 1.6) % 1;
-      this.stroke.setColor(Skia.Color(powerUpColors.magnet));
+      this.stroke.setColor(col(powerUpColors.magnet));
       this.stroke.setStrokeWidth(2.5);
       for (const off of [0, 0.5]) {
         const t = (pulse + off) % 1;
@@ -1067,10 +1122,8 @@ export class GameRenderer {
     // hoverboard deck under the feet
     if (hovering && !crashed) {
       const deck = Skia.RRectXY(Skia.XYWHRect(baseX - W * 0.3, baseY - W * 0.02, W * 0.6, W * 0.09), W * 0.045, W * 0.045);
-      this.glowFill.setColor(Skia.Color(powerUpColors.hoverboard));
-      this.glowFill.setAlphaf(0.5 + 0.3 * Math.sin(now * 10));
-      c.drawOval(Skia.XYWHRect(baseX - W * 0.32, baseY + W * 0.06, W * 0.64, W * 0.08), this.glowFill);
-      this.fill.setColor(Skia.Color('#1F1F45'));
+      this.softDot(c, baseX, baseY + W * 0.1, W * 0.42, W * 0.08, powerUpColors.hoverboard, 0.7 + 0.3 * Math.sin(now * 10));
+      this.fill.setColor(col('#1F1F45'));
       this.fill.setAlphaf(1);
       c.drawRRect(deck, this.fill);
       this.cyanNeon.core.setStrokeWidth(2);
@@ -1116,19 +1169,17 @@ export class GameRenderer {
       const hx = baseX + side * bodyW * 0.22;
       const kx = (hx + fx) / 2 + side * limb * 0.35;
       const ky = (hip + fy) / 2 - Math.max(0, lift) * H * 0.04;
-      this.stroke.setColor(Skia.Color(dark));
+      this.stroke.setColor(col(dark));
       this.stroke.setAlphaf(1);
       this.stroke.setStrokeWidth(limb);
       c.drawLine(hx, hip, kx, ky, this.stroke);
       c.drawLine(kx, ky, fx, fy, this.stroke);
-      this.stroke.setColor(Skia.Color(look.primary));
+      this.stroke.setColor(col(look.primary));
       this.stroke.setStrokeWidth(limb * 0.25);
       c.drawLine(hx, hip, kx, ky, this.stroke);
       c.drawLine(kx, ky, fx, fy, this.stroke);
       // shoe glow
-      this.glowFill.setColor(Skia.Color(look.primary));
-      this.glowFill.setAlphaf(0.9);
-      c.drawCircle(fx, fy, limb * 0.6, this.glowFill);
+      this.softDot(c, fx, fy, limb * 0.9, limb * 0.9, look.primary, 1);
     }
 
     // arms swing opposite to legs
@@ -1139,11 +1190,11 @@ export class GameRenderer {
       const sx = baseX + side * bodyW * 0.48;
       const hx = sx + side * bodyW * 0.18;
       const hy = airborne ? shoulder - H * 0.12 : shoulder + H * 0.28 - swing * H * 0.1;
-      this.stroke.setColor(Skia.Color(dark));
+      this.stroke.setColor(col(dark));
       this.stroke.setAlphaf(1);
       this.stroke.setStrokeWidth(limb * 0.85);
       c.drawLine(sx, shoulder + H * 0.03, hx, hy, this.stroke);
-      this.stroke.setColor(Skia.Color(look.primary));
+      this.stroke.setColor(col(look.primary));
       this.stroke.setStrokeWidth(limb * 0.22);
       c.drawLine(sx, shoulder + H * 0.03, hx, hy, this.stroke);
     }
@@ -1167,23 +1218,21 @@ export class GameRenderer {
     const packW = bodyW * 0.55;
     const packTop = shoulder + H * 0.05 - bob;
     const packH = H * 0.2;
-    this.fill.setColor(Skia.Color('#1F1F45'));
+    this.fill.setColor(col('#1F1F45'));
     this.fill.setAlphaf(1);
     c.drawRRect(
       Skia.RRectXY(Skia.XYWHRect(baseX - packW / 2, packTop, packW, packH), packW * 0.2, packW * 0.2),
       this.fill,
     );
     const pulse = 0.7 + 0.3 * Math.sin(now * 12);
-    this.glowFill.setColor(Skia.Color(look.accent));
-    this.glowFill.setAlphaf(pulse);
-    c.drawCircle(baseX, packTop + packH * 0.62, packW * 0.22, this.glowFill);
-    this.fill.setColor(Skia.Color('#FFFFFF'));
+    this.softDot(c, baseX, packTop + packH * 0.62, packW * 0.36, packW * 0.36, look.accent, pulse);
+    this.fill.setColor(col('#FFFFFF'));
     c.drawCircle(baseX, packTop + packH * 0.62, packW * 0.09, this.fill);
 
     // head + wraparound visor glow
     const headR = W * 0.105;
     const headY = shoulder - headR * 1.05 - bob;
-    this.fill.setColor(Skia.Color(dark));
+    this.fill.setColor(col(dark));
     c.drawCircle(baseX, headY, headR, this.fill);
     this.lookNeon.core.setStrokeWidth(1.5);
     this.lookNeon.core.setAlphaf(0.7);
@@ -1193,10 +1242,10 @@ export class GameRenderer {
       headR * 0.25,
       headR * 0.25,
     );
-    this.glowFill.setColor(Skia.Color(look.primary));
+    this.glowFill.setColor(col(look.primary));
     this.glowFill.setAlphaf(0.9);
     c.drawRRect(visor, this.glowFill);
-    this.fill.setColor(Skia.Color(look.primary));
+    this.fill.setColor(col(look.primary));
     c.drawRRect(visor, this.fill);
 
     // jetpack flames from the backpack
@@ -1212,10 +1261,10 @@ export class GameRenderer {
         pb.lineTo(fxX + packW * 0.16, flameY);
         pb.close();
         const flame = pb.detach();
-        this.glowFill.setColor(Skia.Color(powerUpColors.jetpack));
+        this.glowFill.setColor(col(powerUpColors.jetpack));
         this.glowFill.setAlphaf(0.9);
         c.drawPath(flame, this.glowFill);
-        this.fill.setColor(Skia.Color(colors.gold));
+        this.fill.setColor(col(colors.gold));
         c.save();
         c.translate(fxX, flameY);
         c.scale(0.5, 0.55);
@@ -1230,14 +1279,14 @@ export class GameRenderer {
       const cy = baseY - H * 0.5;
       const r = H * 0.62;
       const wobble = 1 + 0.03 * Math.sin(now * 6);
-      this.fill.setColor(Skia.Color(powerUpColors.shield));
+      this.fill.setColor(col(powerUpColors.shield));
       this.fill.setAlphaf(0.08);
       c.drawCircle(baseX, cy, r * wobble, this.fill);
-      this.glow.setColor(Skia.Color(powerUpColors.shield));
+      this.glow.setColor(col(powerUpColors.shield));
       this.glow.setStrokeWidth(6);
       this.glow.setAlphaf(0.6);
       c.drawCircle(baseX, cy, r * wobble, this.glow);
-      this.stroke.setColor(Skia.Color(powerUpColors.shield));
+      this.stroke.setColor(col(powerUpColors.shield));
       this.stroke.setStrokeWidth(1.5);
       this.stroke.setAlphaf(0.9);
       c.drawCircle(baseX, cy, r * wobble, this.stroke);
@@ -1253,11 +1302,11 @@ export class GameRenderer {
     for (let i = 0; i < 6; i++) {
       const y = Math.random() * vp.height;
       const h = 4 + Math.random() * 26;
-      this.glitch.setColor(Skia.Color(i % 2 ? colors.cyan : colors.pink));
+      this.glitch.setColor(col(i % 2 ? colors.cyan : colors.pink));
       this.glitch.setAlphaf(0.25 * k);
       c.drawRect(Skia.XYWHRect((Math.random() - 0.5) * 40, y, vp.width, h), this.glitch);
     }
-    this.glitch.setColor(Skia.Color(colors.pink));
+    this.glitch.setColor(col(colors.pink));
     this.glitch.setAlphaf(0.12 * k);
     c.drawRect(this.bounds, this.glitch);
   }

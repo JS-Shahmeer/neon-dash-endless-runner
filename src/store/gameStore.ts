@@ -48,9 +48,28 @@ export const useGameStore = create<GameUiState>()((set) => ({
   canRevive: false,
   runId: 0,
   isNewBest: false,
-  setHud: (hud) => set(hud),
+  setHud: (hud) =>
+    set((s) => {
+      const e = s.effects;
+      const n = hud.effects;
+      const sameFx =
+        e.magnet === n.magnet &&
+        e.jetpack === n.jetpack &&
+        e.multiplier === n.multiplier &&
+        e.hoverboard === n.hoverboard &&
+        e.shield === n.shield;
+      if (sameFx && s.score === hud.score && s.coins === hud.coins && s.hoverboards === hud.hoverboards) return s;
+      return sameFx ? { score: hud.score, coins: hud.coins, hoverboards: hud.hoverboards } : hud;
+    }),
   finishRun: (score, coins, isNewBest, canRevive) =>
-    set({ phase: 'over', score, coins, isNewBest, canRevive, effects: noEffects }),
+    set({
+      phase: 'over',
+      score,
+      coins,
+      isNewBest,
+      canRevive,
+      effects: noEffects,
+    }),
   resumeRun: () => set({ phase: 'running', canRevive: false }),
   newRun: () =>
     set((s) => ({
