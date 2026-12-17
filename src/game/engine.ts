@@ -1,6 +1,7 @@
 import { ChunkGenerator } from './chunkGenerator';
 import {
   BODY_HEIGHT,
+  BOSS_REWARD,
   BODY_HEIGHT_SLIDING,
   COIN_PICKUP_X,
   COIN_PICKUP_Z,
@@ -65,6 +66,30 @@ export type GameEvents = {
   revived: boolean;
   /** Dodged a wall/drone by a lane at the last moment. */
   nearMiss: boolean;
+  /** A tunnel or boss section is coming up (fires once, a few seconds ahead). */
+  sectionAhead: 'tunnel' | 'boss' | null;
+  /** Coins awarded for outlasting the boss (0 = nothing this step). */
+  bossCleared: number;
+  tunnelCleared: boolean;
+};
+
+/** A tunnel or boss stretch of track, as spawned by the generator. */
+export type SectionSpan = {
+  kind: 'tunnel' | 'boss';
+  startZ: number;
+  endZ: number;
+  announced: boolean;
+  cleared: boolean;
+};
+
+/** The boss drone's on-screen state (purely visual; its lasers are obstacles). */
+export type BossState = {
+  /** 0 = gone, 1 = fully arrived. */
+  presence: number;
+  /** Lane position it hovers over. */
+  x: number;
+  /** True once its section is over and it is flying off. */
+  leaving: boolean;
 };
 
 /** Seconds left on each timed effect (0 = off). */
@@ -121,6 +146,11 @@ export type GameState = {
   lastLaneChange: number;
   /** Real seconds of slow motion left. */
   slowMo: number;
+  /** Recent and upcoming tunnel/boss sections (oldest dropped). */
+  sections: SectionSpan[];
+  boss: BossState;
+  bossesCleared: number;
+  tunnelsCleared: number;
 };
 
 export const NEAR_MISS_WINDOW = 0.45;
@@ -141,6 +171,9 @@ const emptyEvents = (): GameEvents => ({
   saved: null,
   revived: false,
   nearMiss: false,
+  sectionAhead: null,
+  bossCleared: 0,
+  tunnelCleared: false,
 });
 
 export function powerUpDuration(kind: keyof typeof POWERUP_BASE, level: number) {
@@ -182,6 +215,10 @@ export function createGame(seed = Date.now(), opts: GameOptions = {}): GameState
     skyLane: 0,
     lastLaneChange: -10,
     slowMo: 0,
+    sections: [],
+    boss: { presence: 0, x: 0, leaving: false },
+    bossesCleared: 0,
+    tunnelsCleared: 0,
   };
 }
 
@@ -190,7 +227,7 @@ export function speedAt(time: number) {
 }
 
 export function difficultyAt(time: number) {
-  return Math.min(1, time / 150);
+  return Math.min(1, time / 130);
 }
 
 export function multiplier(state: GameState) {
@@ -267,7 +304,75 @@ function spawnRows(state: GameState) {
       const pu = state.powerUps.acquire();
       if (pu) resetPowerUp(pu, row.powerUp, row.safeLane, row.z);
     }
+    if (row.section !== 'normal') {
+      const last = state.sections[state.sections.length - 1];
+      if (row.sectionStart || !last) {
+        state.sections.push({ kind: row.section, startZ: row.z, endZ: row.z, announced: false, cleared: false });
+        if (state.sections.length > 4) state.sections.shift();
+      } else {
+        last.endZ = row.z;
+      }
+    }
   }
+}
+
+/** Lane the boss should hover over: the middle of its next volley of lasers. */
+function bossTargetX(state: GameState): number | null {
+  const items = state.obstacles.items;
+  let bestZ = Infinity;
+  for (let i = 0; i < items.length; i++) {
+    const o = items[i];
+    if (!o.active || (o.kind !== 'laser' && o.kind !== 'laserLow')) continue;
+    if (o.z - state.distance > 3 && o.z < bestZ) bestZ = o.z;
+  }
+  if (bestZ === Infinity) return null;
+  let sum = 0;
+  let n = 0;
+  for (let i = 0; i < items.length; i++) {
+    const o = items[i];
+    if (o.active && o.z === bestZ && (o.kind === 'laser' || o.kind === 'laserLow')) {
+      sum += o.x;
+      n++;
+    }
+  }
+  return n ? sum / n : null;
+}
+
+function updateSections(state: GameState, dt: number) {
+  const ev = state.events;
+  const d = state.distance;
+  let bossActive = false;
+  for (const s of state.sections) {
+    if (!s.announced && d > s.startZ - 110) {
+      s.announced = true;
+      ev.sectionAhead = s.kind;
+    }
+    if (!s.cleared && d > s.endZ + 3) {
+      s.cleared = true;
+      if (s.kind === 'boss') {
+        const reward = BOSS_REWARD * multiplier(state);
+        state.coins += reward;
+        ev.bossCleared = reward;
+        state.bossesCleared++;
+      } else {
+        ev.tunnelCleared = true;
+        state.tunnelsCleared++;
+      }
+    }
+    if (s.kind === 'boss' && d > s.startZ - 95 && d < s.endZ + 30) {
+      bossActive = true;
+      state.boss.leaving = d > s.endZ + 1;
+    }
+  }
+  const boss = state.boss;
+  const target = bossActive && !boss.leaving ? 1 : 0;
+  boss.presence += (target - boss.presence) * Math.min(1, dt * (target ? 1.2 : 1.8));
+  if (boss.presence < 0.01 && !bossActive) {
+    boss.presence = 0;
+    boss.leaving = false;
+  }
+  const tx = bossTargetX(state);
+  if (tx !== null) boss.x += (tx - boss.x) * Math.min(1, dt * 4);
 }
 
 /** While flying, lay a snaking trail of sky coins ahead of the runner. */
@@ -304,6 +409,10 @@ export function collides(p: Player, o: Obstacle, distance: number): boolean {
       return p.y < 2.5;
     case 'drone':
       return p.y < 2.2;
+    case 'laser':
+      return p.y < 2.6;
+    case 'laserLow':
+      return p.y < LOW_BARRIER_HEIGHT * 0.85;
   }
 }
 
@@ -436,6 +545,7 @@ export function step(state: GameState, realDt: number) {
   if (state.effects.jetpack > 0.5) spawnSkyCoins(state);
   updateCoins(state, dt);
   updatePowerUps(state);
+  updateSections(state, dt);
 
   const items = state.obstacles.items;
   for (let i = 0; i < items.length; i++) {
@@ -462,7 +572,7 @@ export function step(state: GameState, realDt: number) {
     if (!o.passed && rel < -(o.depth + PLAYER_DEPTH) / 2) {
       o.passed = true;
       if (
-        (o.kind === 'block' || o.kind === 'drone') &&
+        (o.kind === 'block' || o.kind === 'drone' || o.kind === 'laser') &&
         Math.abs(o.x - p.x) < 1.15 &&
         state.time - state.lastLaneChange < NEAR_MISS_WINDOW
       ) {
@@ -513,4 +623,7 @@ export function clearEvents(state: GameState) {
   ev.coins = 0;
   ev.powerUp = null;
   ev.saved = null;
+  ev.sectionAhead = null;
+  ev.bossCleared = 0;
+  ev.tunnelCleared = false;
 }

@@ -7,7 +7,7 @@ import { PriceButton } from '../src/components/PriceButton';
 import { ScreenBackground } from '../src/components/ScreenBackground';
 import { ScreenHeader } from '../src/components/ScreenHeader';
 import { SpinningCoin } from '../src/components/CoinCounter';
-import { describeMission, isComplete, msUntilReset, type Mission } from '../src/game/missions';
+import { describeMission, isComplete, msUntilReset, msUntilWeeklyReset, type Mission } from '../src/game/missions';
 import { useProgressStore } from '../src/store/progressStore';
 import { colors, fonts, spacing } from '../src/theme';
 
@@ -20,10 +20,10 @@ function ProgressBar({ value, color }: { value: number; color: string }) {
   );
 }
 
-function MissionCard({ m, index }: { m: Mission; index: number }) {
+function MissionCard({ m, index, weekly = false }: { m: Mission; index: number; weekly?: boolean }) {
   const claim = useProgressStore((s) => s.claimMission);
   const done = isComplete(m);
-  const color = m.claimed ? colors.textSecondary : done ? colors.green : colors.cyan;
+  const color = m.claimed ? colors.textSecondary : done ? colors.green : weekly ? '#B266FF' : colors.cyan;
   return (
     <Animated.View entering={FadeInDown.delay(100 * index).duration(400)}>
       <GlassCard style={[styles.card, done && !m.claimed && { borderColor: colors.green }]}>
@@ -49,20 +49,24 @@ function MissionCard({ m, index }: { m: Mission; index: number }) {
   );
 }
 
-function useResetCountdown() {
-  const [ms, setMs] = useState(() => msUntilReset(new Date()));
+function useCountdown(until: (now: Date) => number) {
+  const [ms, setMs] = useState(() => until(new Date()));
   useEffect(() => {
-    const t = setInterval(() => setMs(msUntilReset(new Date())), 30_000);
+    const t = setInterval(() => setMs(until(new Date())), 30_000);
     return () => clearInterval(t);
-  }, []);
-  const h = Math.floor(ms / 3_600_000);
+  }, [until]);
+  const d = Math.floor(ms / 86_400_000);
+  const h = Math.floor((ms % 86_400_000) / 3_600_000);
   const m = Math.floor((ms % 3_600_000) / 60_000);
-  return `${h}h ${m}m`;
+  return d > 0 ? `${d}d ${h}h` : `${h}h ${m}m`;
 }
 
 export default function Missions() {
-  const { missions, refreshMissions } = useProgressStore();
-  const resetIn = useResetCountdown();
+  const missions = useProgressStore((s) => s.missions);
+  const weekly = useProgressStore((s) => s.weekly);
+  const refreshMissions = useProgressStore((s) => s.refreshMissions);
+  const resetIn = useCountdown(msUntilReset);
+  const weeklyIn = useCountdown(msUntilWeeklyReset);
   useEffect(() => {
     refreshMissions();
   }, [refreshMissions]);
@@ -73,6 +77,8 @@ export default function Missions() {
       <ScrollView contentContainerStyle={styles.list}>
         <Text style={styles.sub}>DAILY GOALS · NEW ONES IN {resetIn.toUpperCase()}</Text>
         {missions?.missions.map((m, i) => <MissionCard key={m.id} m={m} index={i} />)}
+        <Text style={[styles.sub, styles.weeklyHead]}>WEEKLY CHALLENGES · RESET IN {weeklyIn.toUpperCase()}</Text>
+        {weekly?.missions.map((m, i) => <MissionCard key={m.id} m={m} index={i + 3} weekly />)}
       </ScrollView>
     </ScreenBackground>
   );
@@ -80,6 +86,7 @@ export default function Missions() {
 
 const styles = StyleSheet.create({
   list: { padding: spacing.md, gap: spacing.md },
+  weeklyHead: { marginTop: spacing.md, color: '#B266FF' },
   sub: { color: colors.textSecondary, fontFamily: fonts.headingMedium, fontSize: 11, letterSpacing: 2, marginBottom: 4 },
   card: { gap: spacing.sm, padding: spacing.md },
   cardTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },

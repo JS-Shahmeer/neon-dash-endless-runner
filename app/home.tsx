@@ -43,7 +43,8 @@ export default function Home() {
   const best = useProgressStore((s) => s.bestScore);
   const balance = useProgressStore((s) => s.coins);
   const claimable = useProgressStore(
-    (s) => s.missions?.missions.some((m) => isComplete(m) && !m.claimed) ?? false,
+    (s) =>
+      [...(s.missions?.missions ?? []), ...(s.weekly?.missions ?? [])].some((m) => isComplete(m) && !m.claimed),
   );
   // stop the attract-mode loop while the game screen is on top
   const [focused, setFocused] = useState(true);

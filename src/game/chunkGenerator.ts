@@ -1,5 +1,7 @@
 import {
+  BOSS_ROWS,
   COIN_HEIGHT,
+  FIRST_SECTION_Z,
   COIN_SPACING,
   GRAVITY,
   JUMP_VELOCITY,
@@ -7,6 +9,8 @@ import {
   POWERUP_INTERVAL,
   ROW_TIME_MIN,
   ROW_TIME_START,
+  SECTION_GAP,
+  TUNNEL_ROWS,
   type Lane,
 } from './constants';
 import { isPassableInLane, type ObstacleKind } from './entities/Obstacle';
@@ -16,6 +20,9 @@ import type { Rng } from './rng';
 export type CoinSpec = { z: number; lane: number; y: number };
 
 export type Cell = ObstacleKind | null;
+
+/** Stretches of track with their own look and obstacle mix. */
+export type Section = 'normal' | 'tunnel' | 'boss';
 
 /** One row of obstacles across the three lanes at a single track position. */
 export type RowSpec = {
@@ -30,11 +37,14 @@ export type RowSpec = {
   coins: CoinSpec[];
   /** A power-up pickup sitting in the safe lane at this row, if any. */
   powerUp: PickupKind | null;
+  section: Section;
+  /** First row of a new tunnel/boss section. */
+  sectionStart: boolean;
 };
 
 const AIRTIME = (2 * JUMP_VELOCITY) / GRAVITY;
 
-type Pattern = 'scatter' | 'wall' | 'hurdles' | 'drones' | 'slalom' | 'breather';
+type Pattern = 'scatter' | 'wall' | 'hurdles' | 'drones' | 'slalom' | 'breather' | 'laser';
 
 const idx = (lane: Lane) => lane + 1;
 
@@ -57,14 +67,21 @@ export class ChunkGenerator {
   nextZ: number;
   private prevZ: number;
   private nextPowerUpZ: number;
+  section: Section = 'normal';
+  private sectionRowsLeft = 0;
+  private nextSectionZ: number;
+  private nextSpecial: Exclude<Section, 'normal'> = 'tunnel';
 
   constructor(
     private rng: Rng,
     startZ: number,
+    /** Sections can be turned off (tests of the plain generator). */
+    private sections = true,
   ) {
     this.nextZ = startZ;
     this.prevZ = 4;
     this.nextPowerUpZ = startZ + 140;
+    this.nextSectionZ = FIRST_SECTION_Z;
   }
 
   /** Difficulty 0..1 → seconds between rows. */
@@ -74,6 +91,13 @@ export class ChunkGenerator {
 
   private choosePattern(difficulty: number): Pattern {
     const r = this.rng.next();
+    if (this.section === 'boss') return 'laser';
+    if (this.section === 'tunnel') {
+      // low ceiling: no drones, lots of jumping, sliding and weaving
+      if (r < 0.38) return 'hurdles';
+      if (r < 0.72) return 'slalom';
+      return 'scatter';
+    }
     if (difficulty < 0.08) return r < 0.6 ? 'scatter' : 'hurdles';
     if (r < 0.1) return 'breather';
     if (r < 0.32) return 'scatter';
@@ -92,6 +116,17 @@ export class ChunkGenerator {
 
   /** Produces the next obstacle row. `speed` is the current run speed. */
   nextRow(speed: number, difficulty: number): RowSpec {
+    let sectionStart = false;
+    if (this.sections && this.section === 'normal' && this.nextZ >= this.nextSectionZ) {
+      this.section = this.nextSpecial;
+      this.nextSpecial = this.section === 'tunnel' ? 'boss' : 'tunnel';
+      this.sectionRowsLeft = this.section === 'boss' ? BOSS_ROWS : this.rng.int(TUNNEL_ROWS[0], TUNNEL_ROWS[1]);
+      sectionStart = true;
+      // every section opens with an empty row so the safe lane can settle
+      this.pattern = 'breather';
+      this.patternRowsLeft = 1;
+    }
+    if (this.section === 'tunnel') difficulty = Math.min(1, difficulty + 0.15);
     if (this.patternRowsLeft <= 0) {
       this.pattern = this.choosePattern(difficulty);
       this.patternRowsLeft = this.pattern === 'breather' ? 1 : this.rng.int(3, 5);
@@ -106,7 +141,7 @@ export class ChunkGenerator {
 
     const moved = this.moveSafeLane(
       this.pattern !== 'hurdles',
-      this.pattern === 'slalom' ? 1 : 0.45,
+      this.pattern === 'slalom' ? 1 : this.pattern === 'laser' ? 0.6 : 0.45,
     );
     const safe = this.safeLane;
     // The safe cell may hold a jump/slide only if we didn't just move into it
@@ -152,6 +187,16 @@ export class ChunkGenerator {
         }
         spacing = 0.9;
         break;
+      case 'laser':
+        // the boss either sweeps a knee-high beam across every lane (jump it)
+        // or fires vertical beams into every lane but the safe one
+        if (safeMayHaveObstacle && rng.chance(0.3)) {
+          for (const lane of LANES) cells[idx(lane)] = 'laserLow';
+        } else {
+          for (const lane of LANES) if (lane !== safe) cells[idx(lane)] = 'laser';
+        }
+        spacing = 1.15;
+        break;
       case 'drones':
         for (const lane of LANES) {
           if (lane === safe) continue;
@@ -179,14 +224,24 @@ export class ChunkGenerator {
     // between spawn time and arrival.
     this.nextZ += speed * 1.08 * ChunkGenerator.rowTime(difficulty) * spacing;
 
+    const section = this.section;
+
     let powerUp: PickupKind | null = null;
-    if (z >= this.nextPowerUpZ && cells[idx(safe)] === null) {
+    if (section === 'normal' && z >= this.nextPowerUpZ && cells[idx(safe)] === null) {
       powerUp = rng.pick(PICKUP_KINDS);
       const [lo, hi] = POWERUP_INTERVAL;
       this.nextPowerUpZ = z + speed * (lo + rng.next() * (hi - lo));
     }
     const coins = this.placeCoins(prevZ, z, safe, cells[idx(safe)], speed, powerUp !== null);
-    return { z, cells, droneFrom, safeLane: safe, coins, powerUp };
+    if (section !== 'normal' && --this.sectionRowsLeft <= 0) {
+      this.section = 'normal';
+      const [lo, hi] = SECTION_GAP;
+      this.nextSectionZ = this.nextZ + lo + rng.next() * (hi - lo);
+      // breathe out after the section
+      this.pattern = 'breather';
+      this.patternRowsLeft = 1;
+    }
+    return { z, cells, droneFrom, safeLane: safe, coins, powerUp, section, sectionStart };
   }
 
   /**
@@ -221,7 +276,7 @@ export class ChunkGenerator {
       return coins;
     }
 
-    if (safeCell === 'low') {
+    if (safeCell === 'low' || safeCell === 'laserLow') {
       // arc that traces the jump over the barrier
       const half = (speed * AIRTIME) / 2;
       for (let d = -half * 0.75; d <= half * 0.75 + 0.01; d += COIN_SPACING) {

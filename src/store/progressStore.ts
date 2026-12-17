@@ -3,7 +3,7 @@ import { persist } from 'zustand/middleware';
 
 import { getCharacter, HOVERBOARD_PRICE, upgradeCost, type CharacterId, type UpgradeKind } from '../game/catalog';
 import type { UpgradeLevels } from '../game/engine';
-import { applyRun, boardForToday, isComplete, type MissionBoard } from '../game/missions';
+import { applyRun, boardForToday, boardForWeek, isComplete, type MissionBoard } from '../game/missions';
 import { deviceStorage } from './storage';
 
 export const REVIVE_COST = 50;
@@ -18,6 +18,8 @@ type RunSummary = {
   jumps: number;
   slides: number;
   distance: number;
+  bosses: number;
+  tunnels: number;
   firstEnd: boolean;
 };
 
@@ -30,8 +32,9 @@ type ProgressState = {
   ownedCharacters: CharacterId[];
   selectedCharacter: CharacterId;
   missions: MissionBoard | null;
+  weekly: MissionBoard | null;
   /** Lifetime stats. */
-  stats: { coins: number; jumps: number; slides: number; distance: number };
+  stats: { coins: number; jumps: number; slides: number; distance: number; bosses: number; tunnels: number };
   /** Records a finished run; returns true if it set a new best. */
   recordRun: (run: RunSummary) => boolean;
   addCoins: (n: number) => void;
@@ -42,7 +45,7 @@ type ProgressState = {
   buyHoverboard: () => boolean;
   buyCharacter: (id: CharacterId) => boolean;
   selectCharacter: (id: CharacterId) => void;
-  /** Rolls the mission board over to today if the day changed. */
+  /** Rolls the daily/weekly boards over if the day or week changed. */
   refreshMissions: () => void;
   claimMission: (id: string) => number;
   reset: () => void;
@@ -57,15 +60,18 @@ const initial = {
   ownedCharacters: ['volt'] as CharacterId[],
   selectedCharacter: 'volt' as CharacterId,
   missions: null as MissionBoard | null,
-  stats: { coins: 0, jumps: 0, slides: 0, distance: 0 },
+  weekly: null as MissionBoard | null,
+  stats: { coins: 0, jumps: 0, slides: 0, distance: 0, bosses: 0, tunnels: 0 },
 };
 
 export const useProgressStore = create<ProgressState>()(
   persist(
     (set, get) => ({
       ...initial,
-      recordRun: ({ score, coins, jumps, slides, distance, firstEnd }) => {
+      recordRun: ({ score, coins, jumps, slides, distance, bosses, tunnels, firstEnd }) => {
         const isBest = score > get().bestScore;
+        const now = new Date();
+        const delta = { coins, jumps, slides, distance, runs: firstEnd ? 1 : 0, score, bosses, tunnels };
         set((s) => ({
           totalRuns: s.totalRuns + (firstEnd ? 1 : 0),
           coins: s.coins + coins,
@@ -75,15 +81,11 @@ export const useProgressStore = create<ProgressState>()(
             jumps: s.stats.jumps + jumps,
             slides: s.stats.slides + slides,
             distance: s.stats.distance + distance,
+            bosses: (s.stats.bosses ?? 0) + bosses,
+            tunnels: (s.stats.tunnels ?? 0) + tunnels,
           },
-          missions: applyRun(boardForToday(s.missions, new Date()), {
-            coins,
-            jumps,
-            slides,
-            distance,
-            runs: firstEnd ? 1 : 0,
-            score,
-          }),
+          missions: applyRun(boardForToday(s.missions, now), delta),
+          weekly: applyRun(boardForWeek(s.weekly, now), delta),
         }));
         return isBest;
       },
@@ -115,26 +117,35 @@ export const useProgressStore = create<ProgressState>()(
         if (get().ownedCharacters.includes(id)) set({ selectedCharacter: id });
       },
       refreshMissions: () => {
-        const next = boardForToday(get().missions, new Date());
-        if (next !== get().missions) set({ missions: next });
+        const now = new Date();
+        const daily = boardForToday(get().missions, now);
+        const weekly = boardForWeek(get().weekly, now);
+        if (daily !== get().missions || weekly !== get().weekly) set({ missions: daily, weekly });
       },
       claimMission: (id) => {
-        const board = get().missions;
-        const m = board?.missions.find((x) => x.id === id);
-        if (!board || !m || m.claimed || !isComplete(m)) return 0;
-        set((s) => ({
-          coins: s.coins + m.reward,
-          missions: { ...board, missions: board.missions.map((x) => (x.id === id ? { ...x, claimed: true } : x)) },
-        }));
-        return m.reward;
+        for (const key of ['missions', 'weekly'] as const) {
+          const board = get()[key];
+          const m = board?.missions.find((x) => x.id === id);
+          if (!board || !m) continue;
+          if (m.claimed || !isComplete(m)) return 0;
+          set((s) => ({
+            coins: s.coins + m.reward,
+            [key]: { ...board, missions: board.missions.map((x) => (x.id === id ? { ...x, claimed: true } : x)) },
+          }));
+          return m.reward;
+        }
+        return 0;
       },
       reset: () => set({ ...initial }),
     }),
     {
       name: 'neon-dash/progress',
       storage: deviceStorage,
-      version: 3,
-      migrate: (old) => ({ ...initial, ...(old as object) }),
+      version: 4,
+      migrate: (old) => {
+        const prev = old as Partial<typeof initial>;
+        return { ...initial, ...prev, stats: { ...initial.stats, ...prev.stats } };
+      },
     },
   ),
 );

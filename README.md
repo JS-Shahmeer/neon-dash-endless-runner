@@ -66,6 +66,8 @@ during play. Obstacles come from a fixed object pool.
 2. Coins, score multiplier, revive, pause blur, power-ups ✓
 3. Splash, Home, Shop, Characters, Missions, Settings with local saves ✓
 4. Polish: parallax city, particles, speed lines, near-miss slow-mo, music and sound effects, neon app icon ✓
+5. Performance pass (no per-frame blur filters, cached background, isolated HUD) ✓
+6. Content: boss drone with laser volleys, neon tunnels, weekly challenges, tuned speed curve and prices ✓
 
 ## Placeholder audio and icons
 
