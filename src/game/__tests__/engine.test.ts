@@ -130,3 +130,41 @@ describe('sections', () => {
     expect(rows.some((r) => r.section === 'boss')).toBe(true);
   });
 });
+
+describe('first-run tutorial', () => {
+  it('waits for each move, never crashes, then hands over to the normal run', () => {
+    const g = createGame(5, { tutorial: true });
+    const seen: string[] = [];
+    let frozenFrames = 0;
+    for (let t = 0; t < 60 && g.tutorial; t += DT) {
+      const before = g.distance;
+      step(g, DT);
+      if (g.hint && !seen.includes(g.hint)) seen.push(g.hint);
+      if (g.hint && g.distance - before < 0.05) {
+        frozenFrames++;
+        // after a few frozen frames, do what the hint asks
+        if (frozenFrames > 20) {
+          if (g.hint === 'left') applyAction(g, 'left');
+          if (g.hint === 'right') applyAction(g, 'right');
+          if (g.hint === 'jump') applyAction(g, 'jump');
+          if (g.hint === 'slide') applyAction(g, 'slide');
+          frozenFrames = 0;
+        }
+      }
+      expect(g.phase).toBe('running');
+    }
+    expect(seen).toEqual(['left', 'right', 'jump', 'slide', 'coins']);
+    expect(g.tutorial).toBeNull();
+    expect(g.coins).toBeGreaterThan(0);
+  });
+
+  it('holds the run while the player ignores a hint', () => {
+    const g = createGame(5, { tutorial: true });
+    for (let i = 0; i < 60 * 20; i++) step(g, DT);
+    expect(g.hint).toBe('left');
+    const d = g.distance;
+    for (let i = 0; i < 60 * 5; i++) step(g, DT);
+    expect(g.distance - d).toBeLessThan(5);
+    expect(g.phase).toBe('running');
+  });
+});

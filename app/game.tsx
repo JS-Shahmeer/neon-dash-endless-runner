@@ -1,7 +1,7 @@
 import { router } from 'expo-router';
 import { memo, useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   FadeIn,
   FadeInDown,
@@ -45,6 +45,14 @@ export default function GameScreen() {
   useEffect(() => {
     newRun();
   }, [newRun]);
+
+  // auto-pause when the app is sent to the background (call, notification, home button)
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') setPaused(true);
+    });
+    return () => sub.remove();
+  }, []);
 
   const restart = () => {
     setPaused(false);
@@ -122,12 +130,13 @@ const Hud = memo(function Hud({ fxProgress, onPause }: { fxProgress: SharedValue
 });
 
 function GameOver({ onRevive, onAgain }: { onRevive: () => void; onAgain: () => void }) {
-  const { score, coins, isNewBest, canRevive } = useGameStore(
+  const { score, coins, isNewBest, canRevive, runStats } = useGameStore(
     useShallow((s) => ({
       score: s.score,
       coins: s.coins,
       isNewBest: s.isNewBest,
       canRevive: s.canRevive,
+      runStats: s.runStats,
     })),
   );
   const best = useProgressStore((s) => s.bestScore);
@@ -155,6 +164,11 @@ function GameOver({ onRevive, onAgain }: { onRevive: () => void; onAgain: () => 
             <Text style={styles.earnedText}>+{shownCoins.toLocaleString()}</Text>
           </View>
           <Text style={styles.bestLine}>BEST {best.toLocaleString()}</Text>
+          <View style={styles.statRow}>
+            <Stat label="METRES" value={runStats.distance} />
+            <Stat label={runStats.bosses === 1 ? 'BOSS' : 'BOSSES'} value={runStats.bosses} />
+            <Stat label={runStats.tunnels === 1 ? 'TUNNEL' : 'TUNNELS'} value={runStats.tunnels} />
+          </View>
 
           {canRevive && (
             <NeonButton
@@ -176,6 +190,15 @@ function GameOver({ onRevive, onAgain }: { onRevive: () => void; onAgain: () => 
   );
 }
 
+function Stat({ label, value }: { label: string; value: number }) {
+  return (
+    <View style={styles.stat}>
+      <Text style={styles.statValue}>{value.toLocaleString()}</Text>
+      <Text style={styles.statLabel}>{label}</Text>
+    </View>
+  );
+}
+
 const glow = (color: string, radius = 14) => ({
   textShadowColor: color,
   textShadowRadius: radius,
@@ -183,6 +206,10 @@ const glow = (color: string, radius = 14) => ({
 });
 
 const styles = StyleSheet.create({
+  statRow: { flexDirection: 'row', justifyContent: 'center', gap: spacing.md, marginTop: spacing.sm },
+  stat: { alignItems: 'center', minWidth: 70 },
+  statValue: { color: colors.textPrimary, fontFamily: fonts.headingBold, fontSize: 16 },
+  statLabel: { color: colors.textSecondary, fontFamily: fonts.headingMedium, fontSize: 9, letterSpacing: 1.5, marginTop: 2 },
   root: { flex: 1, backgroundColor: colors.bgDeep },
   hud: { ...StyleSheet.absoluteFill },
   hudRow: {

@@ -10,6 +10,9 @@ export type HudEffects = {
   shield: boolean;
 };
 
+export type RunStats = { distance: number; bosses: number; tunnels: number };
+const noStats: RunStats = { distance: 0, bosses: 0, tunnels: 0 };
+
 const noEffects: HudEffects = {
   magnet: false,
   jetpack: false,
@@ -33,8 +36,10 @@ type GameUiState = {
   canRevive: boolean;
   runId: number;
   isNewBest: boolean;
+  /** Extra numbers for the Game Over card. */
+  runStats: RunStats;
   setHud: (hud: { score: number; coins: number; hoverboards: number; effects: HudEffects }) => void;
-  finishRun: (score: number, coins: number, isNewBest: boolean, canRevive: boolean) => void;
+  finishRun: (score: number, coins: number, isNewBest: boolean, canRevive: boolean, stats: RunStats) => void;
   resumeRun: () => void;
   newRun: () => void;
 };
@@ -48,6 +53,7 @@ export const useGameStore = create<GameUiState>()((set) => ({
   canRevive: false,
   runId: 0,
   isNewBest: false,
+  runStats: noStats,
   setHud: (hud) =>
     set((s) => {
       const e = s.effects;
@@ -61,8 +67,9 @@ export const useGameStore = create<GameUiState>()((set) => ({
       if (sameFx && s.score === hud.score && s.coins === hud.coins && s.hoverboards === hud.hoverboards) return s;
       return sameFx ? { score: hud.score, coins: hud.coins, hoverboards: hud.hoverboards } : hud;
     }),
-  finishRun: (score, coins, isNewBest, canRevive) =>
+  finishRun: (score, coins, isNewBest, canRevive, runStats) =>
     set({
+      runStats,
       phase: 'over',
       score,
       coins,

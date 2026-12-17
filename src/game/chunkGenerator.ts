@@ -40,7 +40,14 @@ export type RowSpec = {
   section: Section;
   /** First row of a new tunnel/boss section. */
   sectionStart: boolean;
+  /** First-run tutorial rows say which move they teach. */
+  tutorial?: TutorialStep;
 };
+
+export type TutorialStep = 'left' | 'right' | 'jump' | 'slide' | 'coins';
+
+/** Spacing between scripted tutorial rows, in units. */
+const TUTORIAL_GAP = 34;
 
 const AIRTIME = (2 * JUMP_VELOCITY) / GRAVITY;
 
@@ -71,6 +78,8 @@ export class ChunkGenerator {
   private sectionRowsLeft = 0;
   private nextSectionZ: number;
   private nextSpecial: Exclude<Section, 'normal'> = 'tunnel';
+  private scripted: RowSpec[] = [];
+  private afterScriptZ = 0;
 
   constructor(
     private rng: Rng,
@@ -82,6 +91,41 @@ export class ChunkGenerator {
     this.prevZ = 4;
     this.nextPowerUpZ = startZ + 140;
     this.nextSectionZ = FIRST_SECTION_Z;
+  }
+
+  /**
+   * Replaces the opening of the run with a scripted lesson: dodge left, dodge
+   * right, jump, slide, then a coin trail. Returns the scripted rows.
+   */
+  queueTutorial(): RowSpec[] {
+    const z0 = this.nextZ;
+    const row = (i: number, step: TutorialStep, cells: [Cell, Cell, Cell], safeLane: Lane, coins: CoinSpec[] = []): RowSpec => ({
+      z: z0 + i * TUTORIAL_GAP,
+      cells,
+      droneFrom: [-1, 0, 1],
+      safeLane,
+      coins,
+      powerUp: null,
+      section: 'normal',
+      sectionStart: false,
+      tutorial: step,
+    });
+    const trail: CoinSpec[] = [];
+    for (let k = 0; k < 10; k++) trail.push({ z: z0 + 3.4 * TUTORIAL_GAP + k * COIN_SPACING, lane: k < 5 ? 0 : 1, y: COIN_HEIGHT });
+    this.scripted = [
+      row(0, 'left', [null, 'block', 'block'], -1),
+      row(1, 'right', ['block', null, 'block'], 0),
+      row(2, 'jump', ['low', 'low', 'low'], 0),
+      row(3, 'slide', ['high', 'high', 'high'], 0),
+      row(4.2, 'coins', [null, null, null], 1, trail),
+    ];
+    this.afterScriptZ = this.scripted[this.scripted.length - 1].z + TUTORIAL_GAP;
+    this.nextZ = this.scripted[0].z;
+    this.safeLane = 1;
+    this.prevSafeCell = null;
+    this.nextSectionZ += this.afterScriptZ;
+    this.nextPowerUpZ += this.afterScriptZ;
+    return [...this.scripted];
   }
 
   /** Difficulty 0..1 → seconds between rows. */
@@ -116,6 +160,12 @@ export class ChunkGenerator {
 
   /** Produces the next obstacle row. `speed` is the current run speed. */
   nextRow(speed: number, difficulty: number): RowSpec {
+    const scripted = this.scripted.shift();
+    if (scripted) {
+      this.prevZ = scripted.z;
+      this.nextZ = this.scripted[0]?.z ?? this.afterScriptZ;
+      return scripted;
+    }
     let sectionStart = false;
     if (this.sections && this.section === 'normal' && this.nextZ >= this.nextSectionZ) {
       this.section = this.nextSpecial;

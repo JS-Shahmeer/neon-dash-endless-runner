@@ -528,7 +528,73 @@ export class GameRenderer {
     }
 
     if (crashing && state.crashTime < CRASH_DURATION * 0.6) this.drawGlitch(c, state);
+    if (state.hint) this.drawHint(c, state, now);
     return this.recorder.finishRecordingAsPicture();
+  }
+
+  /** First-run lesson: a caption plus animated chevrons showing which way to swipe. */
+  private drawHint(c: SkCanvas, state: GameState, now: number) {
+    const font = this.font;
+    const hint = state.hint;
+    if (!font || !hint) return;
+    const vp = this.vp;
+    const text =
+      hint === 'left'
+        ? 'SWIPE LEFT'
+        : hint === 'right'
+          ? 'SWIPE RIGHT'
+          : hint === 'jump'
+            ? 'SWIPE UP TO JUMP'
+            : hint === 'slide'
+              ? 'SWIPE DOWN TO SLIDE'
+              : 'GRAB THE COINS!';
+    const color = hint === 'coins' ? colors.gold : colors.cyan;
+    const w = font.measureText(text).width;
+    const scale = Math.min(1.25, (vp.width * 0.82) / Math.max(1, w));
+    const cy = vp.height * 0.24;
+    // caption pill
+    const pw = w * scale + 36;
+    const ph = 46;
+    this.fill.setColor(col('#0B0B1F'));
+    this.fill.setAlphaf(0.72);
+    const pill = Skia.RRectXY(Skia.XYWHRect(vp.width / 2 - pw / 2, cy - ph / 2, pw, ph), ph / 2, ph / 2);
+    c.drawRRect(pill, this.fill);
+    this.cyanNeon.core.setStrokeWidth(1.5);
+    this.cyanNeon.core.setAlphaf(0.8);
+    this.cyanNeon.core.setColor(col(color));
+    c.drawRRect(pill, this.cyanNeon.core);
+    this.cyanNeon.core.setColor(col(colors.cyan));
+    c.save();
+    c.translate(vp.width / 2, cy + 8 * scale);
+    c.scale(scale, scale);
+    this.textPaint.setColor(col(color));
+    this.textPaint.setAlphaf(1);
+    c.drawText(text, -w / 2, 0, this.textPaint, font);
+    c.restore();
+    if (hint === 'coins') return;
+
+    // three chevrons sweeping in the swipe direction, over the runner
+    const dirX = hint === 'left' ? -1 : hint === 'right' ? 1 : 0;
+    const dirY = hint === 'jump' ? -1 : hint === 'slide' ? 1 : 0;
+    // beside the runner for lane changes, above their head for jump/slide
+    const ox = vp.centerX + (state.player.x - state.player.x * 0.35) * vp.laneWidth + dirX * vp.laneWidth * 0.75;
+    const oy = vp.groundY - vp.unitHeight * (dirY ? 2.6 : 1.1);
+    const size = vp.laneWidth * 0.16;
+    const t = (now * 1.6) % 1;
+    this.stroke.setColor(col(colors.cyan));
+    this.stroke.setStrokeWidth(Math.max(3, size * 0.32));
+    for (let i = 0; i < 3; i++) {
+      const k = (t + i / 3) % 1;
+      const d = (k - 0.5) * vp.laneWidth * 0.9;
+      const x = ox + dirX * d;
+      const y = oy + dirY * d;
+      this.stroke.setAlphaf(Math.sin(k * Math.PI) * 0.95);
+      // chevron pointing along (dirX, dirY)
+      const px = -dirY;
+      const py = dirX;
+      c.drawLine(x - dirX * size + px * size, y - dirY * size + py * size, x, y, this.stroke);
+      c.drawLine(x - dirX * size - px * size, y - dirY * size - py * size, x, y, this.stroke);
+    }
   }
 
   /** Streaks radiating from the vanishing point; denser the faster you go. */
