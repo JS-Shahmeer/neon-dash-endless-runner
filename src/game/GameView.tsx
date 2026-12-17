@@ -95,6 +95,7 @@ export function GameView({ runId, paused = false, demo = false, blurred = false,
       demo,
       upgrades: progress.upgrades,
       hoverboards: progress.hoverboards,
+      tutorial: !progress.tutorialDone,
     });
     recorded.current = { coins: 0, jumps: 0, slides: 0, score: 0, bosses: 0, tunnels: 0, ended: false };
     // dev-only handle for poking the engine from a debugger / browser preview
@@ -132,6 +133,7 @@ export function GameView({ runId, paused = false, demo = false, blurred = false,
       step(g, dt);
       if (!g.demo) playFeedback(g.events);
       if (g.events.powerUp === 'hoverboard') useProgressStore.getState().consumeHoverboard();
+      if (g.events.tutorialDone) useProgressStore.getState().setTutorialDone(true);
       r.handleEvents(g);
       clearEvents(g);
       picture.value = r.draw(g, now);
@@ -192,7 +194,11 @@ export function GameView({ runId, paused = false, demo = false, blurred = false,
           tunnels: g.tunnelsCleared,
           ended: true,
         };
-        finishRun(g.score, g.coins, isBest, canRevive(g));
+        finishRun(g.score, g.coins, isBest, canRevive(g), {
+          distance: Math.floor(g.distance),
+          bosses: g.bossesCleared,
+          tunnels: g.tunnelsCleared,
+        });
       }
       if (g.phase === 'running') reported = false;
     };

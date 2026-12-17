@@ -3,7 +3,7 @@ import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
-import { StyleSheet } from 'react-native';
+import { AppState, StyleSheet } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { initAudio, setMusicPlaying } from '../src/game/audio';
@@ -21,6 +21,9 @@ export default function RootLayout() {
   useEffect(() => {
     initAudio();
     setMusicPlaying(true);
+    // stop the music while the app is in the background
+    const sub = AppState.addEventListener('change', (state) => setMusicPlaying(state === 'active'));
+    return () => sub.remove();
   }, []);
 
   if (!loaded && !error) return null;

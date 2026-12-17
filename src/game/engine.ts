@@ -1,4 +1,4 @@
-import { ChunkGenerator } from './chunkGenerator';
+import { ChunkGenerator, type TutorialStep } from './chunkGenerator';
 import {
   BODY_HEIGHT,
   BOSS_REWARD,
@@ -71,6 +71,7 @@ export type GameEvents = {
   /** Coins awarded for outlasting the boss (0 = nothing this step). */
   bossCleared: number;
   tunnelCleared: boolean;
+  tutorialDone: boolean;
 };
 
 /** A tunnel or boss stretch of track, as spawned by the generator. */
@@ -108,6 +109,13 @@ export type GameOptions = {
   upgrades?: UpgradeLevels;
   /** Hoverboards the player owns at the start of the run. */
   hoverboards?: number;
+  /** First run: open with the scripted lesson. */
+  tutorial?: boolean;
+};
+
+export type TutorialState = {
+  /** Lesson rows not yet passed, nearest first. */
+  rows: { z: number; step: TutorialStep; safeLane: number }[];
 };
 
 export type GameState = {
@@ -151,6 +159,10 @@ export type GameState = {
   boss: BossState;
   bossesCleared: number;
   tunnelsCleared: number;
+  /** Non-null while the first-run lesson is playing. */
+  tutorial: TutorialState | null;
+  /** Which move the on-screen hint is asking for right now. */
+  hint: TutorialStep | null;
 };
 
 export const NEAR_MISS_WINDOW = 0.45;
@@ -174,6 +186,7 @@ const emptyEvents = (): GameEvents => ({
   sectionAhead: null,
   bossCleared: 0,
   tunnelCleared: false,
+  tutorialDone: false,
 });
 
 export function powerUpDuration(kind: keyof typeof POWERUP_BASE, level: number) {
@@ -183,6 +196,11 @@ export function powerUpDuration(kind: keyof typeof POWERUP_BASE, level: number) 
 export function createGame(seed = Date.now(), opts: GameOptions = {}): GameState {
   const rng = createRng(seed);
   const up = opts.upgrades ?? { magnet: 0, jetpack: 0, multiplier: 0 };
+  const generator = new ChunkGenerator(rng, START_CLEARANCE);
+  const tutorial: TutorialState | null =
+    opts.tutorial && !opts.demo
+      ? { rows: generator.queueTutorial().map((r) => ({ z: r.z, step: r.tutorial!, safeLane: r.safeLane })) }
+      : null;
   return {
     phase: 'running',
     time: 0,
@@ -196,7 +214,7 @@ export function createGame(seed = Date.now(), opts: GameOptions = {}): GameState
     obstacles: new Pool(POOL_SIZE, createObstacle),
     coinPool: new Pool(COIN_POOL_SIZE, createCoin),
     powerUps: new Pool(POWERUP_POOL_SIZE, createPowerUp),
-    generator: new ChunkGenerator(rng, START_CLEARANCE),
+    generator,
     effects: { magnet: 0, jetpack: 0, multiplier: 0, hoverboard: 0, shield: false },
     durations: {
       magnet: powerUpDuration('magnet', up.magnet),
@@ -219,7 +237,53 @@ export function createGame(seed = Date.now(), opts: GameOptions = {}): GameState
     boss: { presence: 0, x: 0, leaving: false },
     bossesCleared: 0,
     tunnelsCleared: 0,
+    tutorial,
+    hint: null,
   };
+}
+
+/** Has the player made the move this lesson row asks for? */
+function lessonDone(state: GameState, row: TutorialState['rows'][number]) {
+  const p = state.player;
+  switch (row.step) {
+    case 'left':
+    case 'right':
+      return p.lane === row.safeLane;
+    case 'jump':
+      return !p.grounded;
+    case 'slide':
+      return isSliding(p);
+    case 'coins':
+      return true;
+  }
+}
+
+/**
+ * Drives the first-run lesson: shows the hint as a row approaches and slows
+ * time almost to a stop until the player makes the right move. Returns the
+ * time scale for this step.
+ */
+function updateTutorial(state: GameState): number {
+  const t = state.tutorial;
+  state.hint = null;
+  if (!t) return 1;
+  while (t.rows.length && t.rows[0].z - state.distance < -2.5) t.rows.shift();
+  const row = t.rows[0];
+  if (!row) {
+    state.tutorial = null;
+    state.events.tutorialDone = true;
+    return 1;
+  }
+  const rel = row.z - state.distance;
+  if (rel > 32) return 1;
+  state.hint = row.step;
+  if (lessonDone(state, row)) return 1;
+  // ease time down to a full stop just before the move has to happen
+  // (the jump stop is late enough that the jump clears the barrier)
+  const stopAt = row.step === 'jump' ? state.speed * 0.22 : row.step === 'slide' ? 3.5 : 6;
+  const slowFrom = stopAt + 6;
+  if (rel >= slowFrom) return 1;
+  return Math.max(0, (rel - stopAt) / (slowFrom - stopAt)) ** 2;
 }
 
 export function speedAt(time: number) {
@@ -523,13 +587,15 @@ export function step(state: GameState, realDt: number) {
   }
   if (state.phase !== 'running') return;
 
-  state.time += dt;
   if (state.demo) {
+    state.time += dt;
     state.speed = SPEED_START * 0.8;
     state.distance += state.speed * dt;
     updatePlayer(p, dt, state.speed);
     return;
   }
+  dt *= updateTutorial(state);
+  state.time += dt;
   state.speed = speedAt(state.time);
   state.difficulty = difficultyAt(state.time);
   state.distance += state.speed * dt;
@@ -560,7 +626,8 @@ export function step(state: GameState, realDt: number) {
       const t = Math.min(1, Math.max(0, (DRONE_MOVE_START - rel) / (DRONE_MOVE_START - DRONE_MOVE_END)));
       o.x = o.fromLane + (o.lane - o.fromLane) * smooth(t);
     }
-    if (!o.passed && state.grace <= 0 && collides(p, o, state.distance)) {
+    // the lesson is forgiving: no crashes until it's over
+    if (!o.passed && state.grace <= 0 && !state.tutorial && collides(p, o, state.distance)) {
       o.passed = true;
       if (absorbCrash(state)) continue;
       state.phase = 'crashing';
@@ -626,4 +693,5 @@ export function clearEvents(state: GameState) {
   ev.sectionAhead = null;
   ev.bossCleared = 0;
   ev.tunnelCleared = false;
+  ev.tutorialDone = false;
 }

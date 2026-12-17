@@ -33,6 +33,8 @@ type ProgressState = {
   selectedCharacter: CharacterId;
   missions: MissionBoard | null;
   weekly: MissionBoard | null;
+  /** The first-run lesson has been completed (Settings can replay it). */
+  tutorialDone: boolean;
   /** Lifetime stats. */
   stats: { coins: number; jumps: number; slides: number; distance: number; bosses: number; tunnels: number };
   /** Records a finished run; returns true if it set a new best. */
@@ -48,6 +50,7 @@ type ProgressState = {
   /** Rolls the daily/weekly boards over if the day or week changed. */
   refreshMissions: () => void;
   claimMission: (id: string) => number;
+  setTutorialDone: (done: boolean) => void;
   reset: () => void;
 };
 
@@ -61,6 +64,7 @@ const initial = {
   selectedCharacter: 'volt' as CharacterId,
   missions: null as MissionBoard | null,
   weekly: null as MissionBoard | null,
+  tutorialDone: false,
   stats: { coins: 0, jumps: 0, slides: 0, distance: 0, bosses: 0, tunnels: 0 },
 };
 
@@ -136,6 +140,7 @@ export const useProgressStore = create<ProgressState>()(
         }
         return 0;
       },
+      setTutorialDone: (done) => set({ tutorialDone: done }),
       reset: () => set({ ...initial }),
     }),
     {

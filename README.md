@@ -68,6 +68,7 @@ during play. Obstacles come from a fixed object pool.
 4. Polish: parallax city, particles, speed lines, near-miss slow-mo, music and sound effects, neon app icon ✓
 5. Performance pass (no per-frame blur filters, cached background, isolated HUD) ✓
 6. Content: boss drone with laser volleys, neon tunnels, weekly challenges, tuned speed curve and prices ✓
+7. First-run tutorial, auto-pause in background, run stats and lifetime records ✓
 
 ## Placeholder audio and icons
 

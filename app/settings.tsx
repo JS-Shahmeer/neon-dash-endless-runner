@@ -5,11 +5,21 @@ import Animated, { FadeInDown } from 'react-native-reanimated';
 import { GlassCard } from '../src/components/GlassCard';
 import { NeonButton } from '../src/components/NeonButton';
 import { NeonSwitch } from '../src/components/NeonSwitch';
+import { PriceButton } from '../src/components/PriceButton';
 import { ScreenBackground } from '../src/components/ScreenBackground';
 import { ScreenHeader } from '../src/components/ScreenHeader';
 import { useProgressStore } from '../src/store/progressStore';
 import { useSettingsStore } from '../src/store/settingsStore';
 import { colors, fonts, spacing } from '../src/theme';
+
+function Record({ label, value }: { label: string; value: number }) {
+  return (
+    <View style={styles.record}>
+      <Text style={styles.recordValue}>{value.toLocaleString()}</Text>
+      <Text style={styles.recordLabel}>{label}</Text>
+    </View>
+  );
+}
 
 const ROWS = [
   { key: 'music', label: 'Music', hint: 'Looping synthwave track' },
@@ -19,7 +29,7 @@ const ROWS = [
 
 export default function Settings() {
   const settings = useSettingsStore();
-  const { reset, bestScore, totalRuns } = useProgressStore();
+  const { reset, bestScore, totalRuns, stats, tutorialDone, setTutorialDone } = useProgressStore();
   const [confirming, setConfirming] = useState(false);
   const [done, setDone] = useState(false);
 
@@ -41,11 +51,47 @@ export default function Settings() {
           </GlassCard>
         </Animated.View>
 
+        <Animated.View entering={FadeInDown.delay(60).duration(350)}>
+          <GlassCard style={styles.card}>
+            <Text style={styles.label}>Records</Text>
+            <View style={styles.records}>
+              <Record label="BEST SCORE" value={bestScore} />
+              <Record label="RUNS" value={totalRuns} />
+              <Record label="METRES RUN" value={stats.distance} />
+              <Record label="COINS EARNED" value={stats.coins} />
+              <Record label="BOSSES BEATEN" value={stats.bosses ?? 0} />
+              <Record label="TUNNELS" value={stats.tunnels ?? 0} />
+            </View>
+          </GlassCard>
+        </Animated.View>
+
+        <Animated.View entering={FadeInDown.delay(90).duration(350)}>
+          <GlassCard style={styles.card}>
+            <View style={styles.row}>
+              <View style={styles.rowText}>
+                <Text style={styles.label}>Tutorial</Text>
+                <Text style={styles.hint}>
+                  {tutorialDone ? 'Show the swipe lesson again next run' : 'Plays at the start of your next run'}
+                </Text>
+              </View>
+              <PriceButton
+                price={null}
+                label={tutorialDone ? 'REPLAY' : 'QUEUED'}
+                affordable
+                onBuy={() => {
+                  setTutorialDone(false);
+                  return true;
+                }}
+              />
+            </View>
+          </GlassCard>
+        </Animated.View>
+
         <Animated.View entering={FadeInDown.delay(120).duration(350)}>
           <GlassCard style={styles.card}>
             <Text style={styles.label}>Progress</Text>
             <Text style={styles.hint}>
-              Best {bestScore.toLocaleString()} · {totalRuns.toLocaleString()} runs. Everything is saved only on this phone.
+              Best {bestScore.toLocaleString()} · {totalRuns.toLocaleString()} {totalRuns === 1 ? 'run' : 'runs'}. Everything is saved only on this phone.
             </Text>
             <View style={styles.resetRow}>
               {done ? (
@@ -77,11 +123,15 @@ export default function Settings() {
 }
 
 const styles = StyleSheet.create({
+  records: { flexDirection: 'row', flexWrap: 'wrap', marginTop: spacing.sm, rowGap: spacing.md },
+  record: { width: '50%' },
+  recordValue: { color: colors.cyan, fontFamily: fonts.headingBold, fontSize: 18 },
+  recordLabel: { color: colors.textSecondary, fontFamily: fonts.headingMedium, fontSize: 9, letterSpacing: 1.5, marginTop: 2 },
   list: { padding: spacing.md, gap: spacing.md },
   card: { padding: spacing.md, gap: 4 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: spacing.md },
   divider: { borderTopWidth: 1, borderTopColor: 'rgba(0, 240, 255, 0.12)' },
-  rowText: { gap: 2 },
+  rowText: { gap: 2, flex: 1, paddingRight: 10 },
   label: { color: colors.textPrimary, fontFamily: fonts.bodyBold, fontSize: 16 },
   hint: { color: colors.textSecondary, fontFamily: fonts.body, fontSize: 12 },
   resetRow: { alignItems: 'center', marginTop: spacing.md },
