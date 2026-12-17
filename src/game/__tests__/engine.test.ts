@@ -78,7 +78,7 @@ function runBot(seed: number, seconds: number) {
       if (p.lane < next.safeLane) applyAction(g, 'right');
       else if (p.lane > next.safeLane) applyAction(g, 'left');
       const cell = next.cells[next.safeLane + 1];
-      if (cell === 'low' && rel < g.speed * 0.22 && p.grounded) applyAction(g, 'jump');
+      if ((cell === 'low' || cell === 'laserLow') && rel < g.speed * 0.22 && p.grounded) applyAction(g, 'jump');
       if (cell === 'high' && rel < g.speed * 0.15 && p.slideTimer <= 0) applyAction(g, 'slide');
     }
     step(g, DT);
@@ -105,5 +105,28 @@ describe('danger', () => {
     for (let t = 0; t < 60 && g.phase === 'running'; t += DT) step(g, DT);
     expect(g.phase).not.toBe('running');
     expect(g.crashedInto).not.toBeNull();
+  });
+});
+
+describe('sections', () => {
+  it('a long run passes through tunnels and outlasts the boss for a reward', () => {
+    const g = runBot(3, 150);
+    expect(g.phase).toBe('running');
+    expect(g.tunnelsCleared).toBeGreaterThanOrEqual(1);
+    expect(g.bossesCleared).toBeGreaterThanOrEqual(1);
+    expect(g.sections.some((s) => s.kind === 'boss' && s.cleared)).toBe(true);
+  });
+
+  it('boss lasers only appear inside boss sections', () => {
+    const g = createGame(9);
+    const rows: RowSpec[] = [];
+    for (let i = 0; i < 400; i++) rows.push(g.generator.nextRow(30, 0.8));
+    for (const r of rows) {
+      const hasLaser = r.cells.some((c) => c === 'laser' || c === 'laserLow');
+      if (hasLaser) expect(r.section).toBe('boss');
+      if (r.section === 'tunnel') expect(r.cells).not.toContain('drone');
+    }
+    expect(rows.some((r) => r.section === 'tunnel')).toBe(true);
+    expect(rows.some((r) => r.section === 'boss')).toBe(true);
   });
 });

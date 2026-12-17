@@ -7,9 +7,9 @@ export type Lane = (typeof LANES)[number];
 
 export const LANE_SWITCH_TIME = 0.15; // seconds, per brief (150ms tween)
 
-export const SPEED_START = 16; // units / second
+export const SPEED_START = 17; // units / second
 export const SPEED_MAX = 38;
-export const SPEED_RAMP_SECONDS = 110; // time constant of the speed curve
+export const SPEED_RAMP_SECONDS = 100; // time constant of the speed curve
 
 export const JUMP_VELOCITY = 9.5;
 export const GRAVITY = 30; // airtime = 2 * v / g ~ 0.63s
@@ -35,6 +35,8 @@ export const OBSTACLE_DEPTH = {
   high: 0.8,
   block: 2.4,
   drone: 1.2,
+  laser: 0.7,
+  laserLow: 0.6,
 } as const;
 
 /** Height the runner must clear to pass over a low barrier. */
@@ -79,3 +81,18 @@ export const REVIVE_CLEAR_AHEAD = 35;
 export const HOVERBOARD_DURATION = 30;
 /** Seconds of travel between power-up pickups (randomised within range). */
 export const POWERUP_INTERVAL = [18, 30] as const;
+
+// ---- sections: tunnels and the boss drone ----
+/** Plain running before the first special section. */
+export const FIRST_SECTION_Z = 550;
+/** Normal running between special sections (units, randomised within range). */
+export const SECTION_GAP = [450, 700] as const;
+export const TUNNEL_ROWS = [10, 14] as const;
+export const BOSS_ROWS = 9;
+/** Coins awarded (before multiplier) for outlasting the boss drone. */
+export const BOSS_REWARD = 40;
+/** The boss hovers this far ahead of the runner, this high up. */
+export const BOSS_AHEAD = 24;
+export const BOSS_HEIGHT = 6.8;
+/** Laser beams flicker as a warning until they are this close. */
+export const LASER_ARM_DISTANCE = 38;

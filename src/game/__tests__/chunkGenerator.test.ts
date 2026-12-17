@@ -40,7 +40,7 @@ describe('ChunkGenerator', () => {
 
   it('produces every obstacle type', () => {
     const kinds = new Set(generate(5, 1500).flatMap((r) => r.cells.filter(Boolean)));
-    expect([...kinds].sort()).toEqual(['block', 'drone', 'high', 'low']);
+    expect([...kinds].sort()).toEqual(['block', 'drone', 'high', 'laser', 'laserLow', 'low']);
   });
 
   it('is deterministic for a seed', () => {

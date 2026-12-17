@@ -71,7 +71,7 @@ export function GameView({ runId, paused = false, demo = false, blurred = false,
     pausedRef.current = paused;
   }, [paused]);
   /** What has already been written to the progress store for this run. */
-  const recorded = useRef({ coins: 0, jumps: 0, slides: 0, score: 0, ended: false });
+  const recorded = useRef({ coins: 0, jumps: 0, slides: 0, score: 0, bosses: 0, tunnels: 0, ended: false });
 
   const onLayout = (e: LayoutChangeEvent) => {
     const { width, height } = e.nativeEvent.layout;
@@ -96,7 +96,7 @@ export function GameView({ runId, paused = false, demo = false, blurred = false,
       upgrades: progress.upgrades,
       hoverboards: progress.hoverboards,
     });
-    recorded.current = { coins: 0, jumps: 0, slides: 0, score: 0, ended: false };
+    recorded.current = { coins: 0, jumps: 0, slides: 0, score: 0, bosses: 0, tunnels: 0, ended: false };
     // dev-only handle for poking the engine from a debugger / browser preview
     if (__DEV__ && !demo) (globalThis as { __neonDash?: GameState }).__neonDash = game.current;
   }, [runId, demo]);
@@ -179,9 +179,19 @@ export function GameView({ runId, paused = false, demo = false, blurred = false,
           jumps: p.jumps - rec.jumps,
           slides: p.slides - rec.slides,
           distance: g.score - rec.score,
+          bosses: g.bossesCleared - rec.bosses,
+          tunnels: g.tunnelsCleared - rec.tunnels,
           firstEnd: !rec.ended,
         });
-        recorded.current = { coins: g.coins, jumps: p.jumps, slides: p.slides, score: g.score, ended: true };
+        recorded.current = {
+          coins: g.coins,
+          jumps: p.jumps,
+          slides: p.slides,
+          score: g.score,
+          bosses: g.bossesCleared,
+          tunnels: g.tunnelsCleared,
+          ended: true,
+        };
         finishRun(g.score, g.coins, isBest, canRevive(g));
       }
       if (g.phase === 'running') reported = false;

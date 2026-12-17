@@ -1,7 +1,16 @@
 import { describe, expect, it } from '@jest/globals';
 
 import { upgradeCost } from '../catalog';
-import { applyRun, boardForToday, describeMission, generateBoard, isComplete } from '../missions';
+import {
+  applyRun,
+  boardForToday,
+  boardForWeek,
+  describeMission,
+  generateBoard,
+  isComplete,
+  msUntilWeeklyReset,
+  weekKey,
+} from '../missions';
 
 const run = (over: Partial<Parameters<typeof applyRun>[1]> = {}) => ({
   coins: 0,
@@ -10,6 +19,8 @@ const run = (over: Partial<Parameters<typeof applyRun>[1]> = {}) => ({
   distance: 0,
   runs: 1,
   score: 0,
+  bosses: 0,
+  tunnels: 0,
   ...over,
 });
 
@@ -49,5 +60,42 @@ describe('shop pricing', () => {
     const costs = [0, 1, 2, 3, 4].map((l) => upgradeCost(l)!);
     for (let i = 1; i < costs.length; i++) expect(costs[i]).toBeGreaterThan(costs[i - 1]);
     expect(upgradeCost(5)).toBeNull();
+  });
+});
+
+describe('weekly challenges', () => {
+  it('uses ISO week keys', () => {
+    expect(weekKey(new Date(2026, 11, 17))).toBe('2026-W51'); // Thursday
+    expect(weekKey(new Date(2026, 11, 14))).toBe('2026-W51'); // Monday
+    expect(weekKey(new Date(2026, 11, 20))).toBe('2026-W51'); // Sunday
+    expect(weekKey(new Date(2026, 11, 21))).toBe('2026-W52');
+    expect(weekKey(new Date(2027, 0, 1))).toBe('2026-W53'); // belongs to the previous ISO year
+  });
+
+  it('keeps the board for the whole week and pays more than dailies', () => {
+    const w = boardForWeek(null, new Date(2026, 11, 14, 9));
+    expect(w.missions).toHaveLength(3);
+    expect(w.missions.every((m) => m.reward >= 300)).toBe(true);
+    const progressed = applyRun(w, run({ coins: 500, bosses: 1, tunnels: 2, distance: 1000 }));
+    expect(boardForWeek(progressed, new Date(2026, 11, 20, 23))).toBe(progressed);
+    expect(boardForWeek(progressed, new Date(2026, 11, 21, 0, 1)).day).toBe('2026-W52');
+  });
+
+  it('counts boss and tunnel clears', () => {
+    let b = generateBoard('2026-W51', 'weekly');
+    b = { ...b, missions: b.missions.map((m, i) => ({ ...m, kind: (['bosses', 'tunnels', 'coins'] as const)[i], target: 3 })) };
+    b = applyRun(b, run({ bosses: 2, tunnels: 1 }));
+    b = applyRun(b, run({ bosses: 2, tunnels: 1 }));
+    expect(b.missions[0].progress).toBe(3);
+    expect(b.missions[1].progress).toBe(2);
+  });
+
+  it('resets at the start of Monday', () => {
+    const thu = new Date(2026, 11, 17, 12);
+    expect(msUntilWeeklyReset(thu)).toBe(new Date(2026, 11, 21).getTime() - thu.getTime());
+    const sun = new Date(2026, 11, 20, 23, 0);
+    expect(msUntilWeeklyReset(sun)).toBe(60 * 60 * 1000);
+    const mon = new Date(2026, 11, 21, 0, 0, 1);
+    expect(msUntilWeeklyReset(mon)).toBe(new Date(2026, 11, 28).getTime() - mon.getTime());
   });
 });

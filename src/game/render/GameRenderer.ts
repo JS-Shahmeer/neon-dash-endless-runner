@@ -13,15 +13,15 @@ import {
 import { PixelRatio } from 'react-native';
 
 import { colors, powerUpColors } from '../../theme/colors';
-import { VIEW_DISTANCE } from '../constants';
-import { CRASH_DURATION, type GameState } from '../engine';
+import { BOSS_AHEAD, BOSS_HEIGHT, LASER_ARM_DISTANCE, VIEW_DISTANCE } from '../constants';
+import { CRASH_DURATION, type GameState, type SectionSpan } from '../engine';
 import type { Coin } from '../entities/Coin';
 import type { Obstacle } from '../entities/Obstacle';
 import { isSliding } from '../entities/Player';
 import type { PowerUp } from '../entities/PowerUp';
 import { drawPowerIcon } from './icons';
 import { col, makeNeon, makePaint, type NeonStroke } from './paints';
-import { makeViewport, project, type Projected, type Viewport } from './projection';
+import { makeViewport, project, scaleAt as scaleOf, type Projected, type Viewport } from './projection';
 
 const GRID_SPACING = 4;
 const TRAIL_LENGTH = 16;
@@ -30,6 +30,12 @@ const MAX_PARTICLES = 128;
 const MAX_POPS = 10;
 const BUILDING_SPACING = 11;
 const LIGHT_SPACING = 14;
+const LASER = '#FF3B5C';
+const TUNNEL_ARCH_SPACING = 7;
+const TUNNEL_HALF_W = 2.05;
+const TUNNEL_H = 5.6;
+/** Open plaza (no buildings or lamps) in front of and inside a tunnel. */
+const TUNNEL_CLEAR_BEFORE = 40;
 
 /** Cheap deterministic hash → [0, 1) for procedural scenery. */
 /**
@@ -60,7 +66,7 @@ const hash = (n: number) => {
   return x - Math.floor(x);
 };
 
-type Pop = { x: number; y: number; life: number; text: string; color: string; big: boolean };
+type Pop = { x: number; y: number; life: number; max: number; text: string; color: string; big: boolean };
 
 type Particle = {
   x: number;
@@ -124,6 +130,7 @@ export class GameRenderer {
     x: 0,
     y: 0,
     life: 0,
+    max: 1,
     text: '',
     color: '#fff',
     big: false,
@@ -158,6 +165,8 @@ export class GameRenderer {
   private edgeNeon: NeonStroke;
   private pinkNeon: NeonStroke;
   private cyanNeon: NeonStroke;
+  private violetNeon: NeonStroke;
+  private redNeon: NeonStroke;
   /** Suit outline in the selected runner's colour. */
   private lookNeon: NeonStroke;
   private fill = makePaint('#000');
@@ -201,6 +210,8 @@ export class GameRenderer {
     this.edgeNeon = makeNeon(colors.pink, 3, 0.8);
     this.pinkNeon = makeNeon(colors.pink, 2.5);
     this.cyanNeon = makeNeon(colors.cyan, 2);
+    this.violetNeon = makeNeon(colors.violet, 2);
+    this.redNeon = makeNeon(LASER, 2, 0.9);
     this.lookNeon = makeNeon(look.primary, 2);
 
     this.backgroundPic = this.buildBackground();
@@ -272,7 +283,8 @@ export class GameRenderer {
     slot.text = text;
     slot.color = color;
     slot.big = big;
-    slot.life = big ? 0.9 : 0.7;
+    // banners (long text) linger so they can be read
+    slot.life = slot.max = big ? (text.length > 10 ? 1.7 : 0.9) : 0.7;
   }
 
   private drawPops(c: SkCanvas, dt: number) {
@@ -281,12 +293,12 @@ export class GameRenderer {
     for (const p of this.pops) {
       if (p.life <= 0) continue;
       p.life -= dt;
-      const max = p.big ? 0.9 : 0.7;
-      const t = 1 - Math.max(0, p.life) / max;
+      const t = 1 - Math.max(0, p.life) / p.max;
       const alpha = Math.min(1, (1 - t) * 2.5);
       const rise = (p.big ? 30 : 70) * (1 - (1 - t) ** 2);
-      const scale = p.big ? 1.6 + 0.4 * Math.min(1, t * 6) : 0.8 + 0.4 * Math.min(1, t * 8);
       const w = font.measureText(p.text).width;
+      let scale = p.big ? 1.6 + 0.4 * Math.min(1, t * 6) : 0.8 + 0.4 * Math.min(1, t * 8);
+      scale = Math.min(scale, (this.vp.width * 0.9) / Math.max(1, w));
       c.save();
       c.translate(p.x, p.y - rise);
       c.scale(scale, scale);
@@ -432,7 +444,8 @@ export class GameRenderer {
   /** Reacts to this frame's engine events with particles. Call before clearEvents. */
   handleEvents(state: GameState) {
     const ev = state.events;
-    if (!ev.coins && !ev.powerUp && !ev.saved && !ev.landed && !ev.nearMiss) return;
+    if (!ev.coins && !ev.powerUp && !ev.saved && !ev.landed && !ev.nearMiss && !ev.sectionAhead && !ev.bossCleared)
+      return;
     const at = this.playerAnchor(state);
     const W = this.vp.laneWidth;
     if (ev.coins) {
@@ -449,6 +462,12 @@ export class GameRenderer {
       this.emit(at.x, at.y, 14, colors.cyan, W * 3);
     }
     if (ev.powerUp) this.emit(at.x, at.y, 26, powerUpColors[ev.powerUp], W * 3.5);
+    if (ev.sectionAhead === 'boss') this.pop(this.vp.width / 2, this.vp.height * 0.22, 'BOSS INCOMING!', LASER, true);
+    if (ev.sectionAhead === 'tunnel') this.pop(this.vp.width / 2, this.vp.height * 0.22, 'TUNNEL AHEAD', colors.violet, true);
+    if (ev.bossCleared) {
+      this.pop(this.vp.width / 2, this.vp.height * 0.26, `BOSS DOWN +${ev.bossCleared}`, colors.gold, true);
+      this.emit(this.vp.width / 2, this.vp.height * 0.2, 40, colors.gold, W * 5);
+    }
     if (ev.saved) {
       const color = ev.saved === 'shield' ? powerUpColors.shield : powerUpColors.hoverboard;
       this.emit(at.x, at.y, 22, color, W * 4.5, true);
@@ -544,6 +563,7 @@ export class GameRenderer {
         if (hash(id * 3.1) < 0.12) continue; // occasional gap
         const zf = k * BUILDING_SPACING - state.distance;
         if (zf < NEAR_Z + 0.5) continue;
+        if (this.inTunnelZone(state, k * BUILDING_SPACING, BUILDING_SPACING)) continue;
         const depth = BUILDING_SPACING * 0.75;
         const inner = side * (2.7 + hash(id) * 0.8);
         const outer = inner + side * (1.4 + hash(id + 9) * 1.4);
@@ -614,6 +634,7 @@ export class GameRenderer {
     for (let k = last; k >= first; k--) {
       const rel = k * LIGHT_SPACING - state.distance + LIGHT_SPACING / 2;
       if (rel < NEAR_Z + 0.5) continue;
+      if (this.inTunnelZone(state, rel + state.distance, 0)) continue;
       const fade = Math.min(1, (VIEW_DISTANCE * 0.7 - rel) / 20);
       for (const side of [-1, 1]) {
         const color = (k + (side > 0 ? 1 : 0)) % 2 ? colors.pink : colors.cyan;
@@ -653,6 +674,8 @@ export class GameRenderer {
     this.drawFloor(c, state, cam, now);
     this.drawBuildings(c, state, cam, now);
     this.drawStreetLights(c, state, cam, now);
+    this.drawTunnels(c, state, cam, now);
+    this.bossVisible = this.prepareBoss(state, cam);
     this.drawObstacles(c, state, cam, now);
     this.drawPlayer(c, state, cam, now);
   }
@@ -754,14 +777,21 @@ export class GameRenderer {
     let j = 0;
     let k = 0;
     const NONE = -Infinity;
+    let bossPending = this.bossVisible;
+    const bossZ = state.distance + this.bossRel;
     while (i < obs.length || j < coins.length || k < pus.length) {
       const zo = i < obs.length ? obs[i].z : NONE;
       const zc = j < coins.length ? coins[j].z : NONE;
       const zp = k < pus.length ? pus[k].z : NONE;
+      if (bossPending && Math.max(zo, zc, zp) < bossZ) {
+        bossPending = false;
+        this.drawBoss(c, state, now);
+      }
       if (zo >= zc && zo >= zp) this.drawObstacle(c, obs[i++], state, cam, now);
       else if (zc >= zp) this.drawCoin(c, coins[j++], state, cam, now);
       else this.drawPickup(c, pus[k++], state, cam, now);
     }
+    if (bossPending) this.drawBoss(c, state, now);
   }
 
   private drawObstacle(c: SkCanvas, o: Obstacle, state: GameState, cam: number, now: number) {
@@ -782,7 +812,324 @@ export class GameRenderer {
       case 'drone':
         this.drawDrone(c, o, rel, cam, fade, now);
         break;
+      case 'laser':
+        this.drawLaser(c, o, rel, cam, fade, now);
+        break;
+      case 'laserLow':
+        this.drawLaserLow(c, o, rel, cam, fade, now);
+        break;
     }
+  }
+
+  // ---------------------------------------------------------------- tunnels
+
+  private inTunnelZone(state: GameState, z: number, depth: number) {
+    for (const s of state.sections) {
+      if (s.kind !== 'tunnel') continue;
+      if (z + depth > s.startZ - TUNNEL_CLEAR_BEFORE && z < s.endZ + 10) return true;
+    }
+    return false;
+  }
+
+  /** Quad between two depths along a wall or the ceiling, in world coordinates. */
+  private worldQuad(
+    c: SkCanvas,
+    z0: number,
+    z1: number,
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    cam: number,
+    paint: SkPaint,
+  ) {
+    const { vp, pb, a } = this;
+    pb.reset();
+    project(vp, z0, x0, y0, cam, a);
+    pb.moveTo(a.x, a.y);
+    project(vp, z0, x1, y1, cam, a);
+    pb.lineTo(a.x, a.y);
+    project(vp, z1, x1, y1, cam, a);
+    pb.lineTo(a.x, a.y);
+    project(vp, z1, x0, y0, cam, a);
+    pb.lineTo(a.x, a.y);
+    pb.close();
+    c.drawPath(pb.detach(), paint);
+  }
+
+  private drawTunnels(c: SkCanvas, state: GameState, cam: number, now: number) {
+    for (const s of state.sections) if (s.kind === 'tunnel') this.drawTunnel(c, s, state, cam, now);
+  }
+
+  /** Neon-ribbed tunnel: dark walls and ceiling between glowing arches, with a portal facade. */
+  private drawTunnel(c: SkCanvas, s: SectionSpan, state: GameState, cam: number, now: number) {
+    const { vp, a, b } = this;
+    const start = s.startZ - 4 - state.distance;
+    const end = s.endZ + 8 - state.distance;
+    if (start > VIEW_DISTANCE || end < NEAR_Z) return;
+    const W = TUNNEL_HALF_W;
+    const H = TUNNEL_H;
+    const far = Math.min(end, VIEW_DISTANCE);
+    const fadeAt = (z: number) => Math.min(1, (VIEW_DISTANCE - z) / 25);
+
+    // inside: walls + ceiling segments, far to near
+    const firstK = Math.ceil((Math.max(start, NEAR_Z) - start) / TUNNEL_ARCH_SPACING);
+    const lastK = Math.floor((far - start) / TUNNEL_ARCH_SPACING);
+    for (let k = lastK; k >= firstK - 1; k--) {
+      const z1 = Math.min(far, start + (k + 1) * TUNNEL_ARCH_SPACING);
+      const z0 = Math.max(NEAR_Z, start, start + k * TUNNEL_ARCH_SPACING);
+      if (z1 <= z0) continue;
+      const fade = fadeAt(z1);
+      this.fill.setColor(col('#120828'));
+      this.fill.setAlphaf(fade);
+      this.worldQuad(c, z0, z1, -W, 0, -W, H, cam, this.fill);
+      this.worldQuad(c, z0, z1, W, 0, W, H, cam, this.fill);
+      this.fill.setColor(col('#0B0418'));
+      this.worldQuad(c, z0, z1, -W, H, W, H, cam, this.fill);
+      // ceiling light strip
+      this.stroke.setColor(col(colors.cyan));
+      this.stroke.setAlphaf(0.35 * fade);
+      project(vp, z0, 0, H, cam, a);
+      project(vp, z1, 0, H, cam, b);
+      this.stroke.setStrokeWidth(Math.max(1, 3 * a.s));
+      c.drawLine(a.x, a.y, b.x, b.y, this.stroke);
+      // wall light strips at waist height
+      this.stroke.setColor(col(colors.violet));
+      this.stroke.setAlphaf(0.45 * fade);
+      for (const side of [-1, 1]) {
+        project(vp, z0, side * W, 1.2, cam, a);
+        project(vp, z1, side * W, 1.2, cam, b);
+        c.drawLine(a.x, a.y, b.x, b.y, this.stroke);
+      }
+      // arch rib at the far end of this segment
+      if (z1 < far || far === end) this.tunnelArch(c, z1, cam, k, fade, now);
+    }
+
+    // portal facade around the entrance
+    if (start > NEAR_Z + 0.5 && start < VIEW_DISTANCE) {
+      const fade = fadeAt(start);
+      this.fill.setColor(col('#170B33'));
+      this.fill.setAlphaf(fade);
+      const BIG = 9;
+      const TOP = 9.5;
+      this.facade(c, start, -BIG, 0, -W, TOP, cam);
+      this.facade(c, start, W, 0, BIG, TOP, cam);
+      this.facade(c, start, -W, H, W, TOP, cam);
+      // neon portal outline
+      const lw = Math.max(1.5, 5 * scaleOf(start));
+      this.portalPath(start, cam);
+      this.pinkNeon.glow.setStrokeWidth(lw * 3);
+      this.pinkNeon.glow.setAlphaf(0.8 * fade);
+      this.pinkNeon.core.setStrokeWidth(lw);
+      this.pinkNeon.core.setAlphaf(fade);
+      const portal = this.pb.detach();
+      c.drawPath(portal, this.pinkNeon.glow);
+      c.drawPath(portal, this.pinkNeon.core);
+      // chevrons over the door
+      this.stroke.setColor(col(colors.gold));
+      this.stroke.setAlphaf(fade * (0.6 + 0.4 * Math.sin(now * 6)));
+      this.stroke.setStrokeWidth(lw * 0.8);
+      for (let i = -2; i <= 2; i++) {
+        project(vp, start, i * 0.9 - 0.25, H + 1.6, cam, a);
+        project(vp, start, i * 0.9 + 0.05, H + 1.1, cam, b);
+        c.drawLine(a.x, a.y, b.x, b.y, this.stroke);
+        project(vp, start, i * 0.9 + 0.35, H + 1.6, cam, a);
+        c.drawLine(b.x, b.y, a.x, a.y, this.stroke);
+      }
+    }
+  }
+
+  private facade(c: SkCanvas, z: number, x0: number, y0: number, x1: number, y1: number, cam: number) {
+    const { vp, a, b } = this;
+    project(vp, z, x0, y1, cam, a);
+    project(vp, z, x1, y0, cam, b);
+    c.drawRect(Skia.XYWHRect(a.x, a.y, b.x - a.x, b.y - a.y), this.fill);
+  }
+
+  private portalPath(z: number, cam: number) {
+    const { vp, a, pb } = this;
+    pb.reset();
+    project(vp, z, -TUNNEL_HALF_W, 0, cam, a);
+    pb.moveTo(a.x, a.y);
+    project(vp, z, -TUNNEL_HALF_W, TUNNEL_H, cam, a);
+    pb.lineTo(a.x, a.y);
+    project(vp, z, TUNNEL_HALF_W, TUNNEL_H, cam, a);
+    pb.lineTo(a.x, a.y);
+    project(vp, z, TUNNEL_HALF_W, 0, cam, a);
+    pb.lineTo(a.x, a.y);
+  }
+
+  private tunnelArch(c: SkCanvas, z: number, cam: number, k: number, fade: number, now: number) {
+    if (z < NEAR_Z + 0.3) return;
+    const neon = k % 2 ? this.cyanNeon : this.violetNeon;
+    const pulse = 0.65 + 0.35 * Math.max(0, Math.sin(now * 8 - k * 0.9));
+    const lw = Math.max(1, 3.2 * scaleOf(z));
+    this.portalPath(z, cam);
+    const arch = this.pb.detach();
+    neon.glow.setStrokeWidth(lw * 3);
+    neon.glow.setAlphaf(0.7 * fade * pulse);
+    neon.core.setStrokeWidth(lw);
+    neon.core.setAlphaf(fade * pulse);
+    c.drawPath(arch, neon.glow);
+    c.drawPath(arch, neon.core);
+  }
+
+  // ---------------------------------------------------------------- boss + lasers
+
+  private bossVisible = false;
+  private bossRel = BOSS_AHEAD;
+  private bossEye: Projected = { x: 0, y: 0, s: 0 };
+  private bossBox: Projected = { x: 0, y: 0, s: 0 };
+
+  /** Works out where the boss is this frame (and its eye, which the lasers fire from). */
+  private prepareBoss(state: GameState, cam: number) {
+    const boss = state.boss;
+    if (boss.presence <= 0.01) return false;
+    const p = boss.presence;
+    this.bossRel = boss.leaving ? BOSS_AHEAD + (1 - p) * 10 : BOSS_AHEAD + (1 - p) * 70;
+    const h = BOSS_HEIGHT + (boss.leaving ? (1 - p) * 9 : 0);
+    project(this.vp, this.bossRel, boss.x, h, cam, this.bossEye);
+    project(this.vp, this.bossRel, boss.x, h, cam, this.bossBox);
+    return true;
+  }
+
+  private drawBoss(c: SkCanvas, state: GameState, now: number) {
+    const boss = state.boss;
+    const alpha = Math.min(1, boss.presence * 1.4);
+    const { x: cx, y: cy, s } = this.bossBox;
+    const W = this.vp.laneWidth * 2.4 * s;
+    const H = W * 0.42;
+    const bob = Math.sin(now * 2.2) * H * 0.12;
+    const y = cy + bob;
+    this.bossEye.y = y;
+
+    // underside glow
+    this.softDot(c, cx, y + H * 0.6, W * 1.1, H * 0.9, LASER, 0.35 * alpha);
+
+    // rotor arms + spinning blades
+    this.stroke.setColor(col('#3A2A6A'));
+    this.stroke.setAlphaf(alpha);
+    this.stroke.setStrokeWidth(Math.max(2, H * 0.12));
+    c.drawLine(cx - W * 1.15, y - H * 0.35, cx + W * 1.15, y - H * 0.35, this.stroke);
+    const spin = Math.abs(Math.sin(now * 30)) * W * 0.32;
+    this.stroke.setColor(col(colors.cyan));
+    this.stroke.setAlphaf(0.75 * alpha);
+    this.stroke.setStrokeWidth(Math.max(1.5, H * 0.07));
+    for (const side of [-1, 1]) {
+      const rx = cx + side * W * 1.15;
+      c.drawLine(rx - spin, y - H * 0.55, rx + spin, y - H * 0.55, this.stroke);
+      this.softDot(c, rx, y - H * 0.35, H * 0.35, H * 0.35, colors.cyan, 0.6 * alpha);
+    }
+
+    // hull: a wide hexagon
+    const { pb } = this;
+    pb.reset();
+    pb.moveTo(cx - W, y);
+    pb.lineTo(cx - W * 0.6, y - H * 0.6);
+    pb.lineTo(cx + W * 0.6, y - H * 0.6);
+    pb.lineTo(cx + W, y);
+    pb.lineTo(cx + W * 0.55, y + H * 0.65);
+    pb.lineTo(cx - W * 0.55, y + H * 0.65);
+    pb.close();
+    const hull = pb.detach();
+    this.fill.setColor(col('#1A0D33'));
+    this.fill.setAlphaf(alpha);
+    c.drawPath(hull, this.fill);
+    const lw = Math.max(1.5, H * 0.08);
+    this.redNeon.glow.setStrokeWidth(lw * 3);
+    this.redNeon.glow.setAlphaf(0.8 * alpha);
+    this.redNeon.core.setStrokeWidth(lw);
+    this.redNeon.core.setAlphaf(alpha);
+    c.drawPath(hull, this.redNeon.glow);
+    c.drawPath(hull, this.redNeon.core);
+    // armour seams
+    this.stroke.setColor(col(colors.violet));
+    this.stroke.setAlphaf(0.6 * alpha);
+    this.stroke.setStrokeWidth(Math.max(1, lw * 0.5));
+    c.drawLine(cx - W * 0.6, y - H * 0.6, cx - W * 0.35, y + H * 0.65, this.stroke);
+    c.drawLine(cx + W * 0.6, y - H * 0.6, cx + W * 0.35, y + H * 0.65, this.stroke);
+
+    // the eye charges up before each volley
+    const charge = 0.55 + 0.45 * Math.max(0, Math.sin(now * 7));
+    this.softDot(c, cx, y + H * 0.05, H * 1.1, H * 1.1, LASER, 0.9 * alpha * charge);
+    this.fill.setColor(col('#FFFFFF'));
+    this.fill.setAlphaf(alpha);
+    c.drawCircle(cx, y + H * 0.05, H * 0.2 * (0.8 + 0.4 * charge), this.fill);
+  }
+
+  /** Boss beam filling a lane. Flickers as a warning until it arms. */
+  private drawLaser(c: SkCanvas, o: Obstacle, rel: number, cam: number, alpha: number, now: number) {
+    const { a, b, vp } = this;
+    const armed = rel < LASER_ARM_DISTANCE;
+    project(vp, rel, o.x, 0, cam, a);
+    project(vp, rel, o.x, 2.6, cam, b);
+    const w = vp.laneWidth * 0.36 * a.s;
+    // scorch marker on the ground
+    this.softDot(c, a.x, a.y, w * 1.6, w * 0.35, LASER, (armed ? 0.8 : 0.45) * alpha);
+    if (!armed) {
+      const blink = Math.sin(now * 22 + o.z) > 0 ? 1 : 0.25;
+      this.stroke.setColor(col(LASER));
+      this.stroke.setAlphaf(0.55 * alpha * blink);
+      this.stroke.setStrokeWidth(Math.max(1, 2 * a.s));
+      c.drawLine(a.x, a.y, b.x, b.y, this.stroke);
+      return;
+    }
+    const flicker = 0.85 + 0.15 * Math.sin(now * 60 + o.z * 3);
+    // beam column from the ground up to the boss
+    const topX = this.bossVisible ? this.bossEye.x : b.x;
+    const topY = this.bossVisible ? this.bossEye.y : b.y - (a.y - b.y) * 2;
+    this.redNeon.glow.setStrokeWidth(w * 2.2);
+    this.redNeon.glow.setAlphaf(0.55 * alpha * flicker);
+    c.drawLine(a.x, a.y, b.x, b.y, this.redNeon.glow);
+    this.stroke.setColor(col(LASER));
+    this.stroke.setAlphaf(0.9 * alpha * flicker);
+    this.stroke.setStrokeWidth(w * 0.9);
+    c.drawLine(a.x, a.y, b.x, b.y, this.stroke);
+    this.stroke.setColor(col('#FFFFFF'));
+    this.stroke.setStrokeWidth(Math.max(1, w * 0.3));
+    c.drawLine(a.x, a.y, b.x, b.y, this.stroke);
+    // thinner tail up to the emitter
+    this.stroke.setColor(col(LASER));
+    this.stroke.setAlphaf(0.35 * alpha * flicker);
+    this.stroke.setStrokeWidth(Math.max(1, w * 0.35));
+    c.drawLine(b.x, b.y, topX, topY, this.stroke);
+    this.softDot(c, a.x, a.y, w * 2.2, w * 0.6, '#FFFFFF', 0.5 * alpha);
+  }
+
+  /** Boss sweep beam across a lane at knee height, between two emitter posts. Jump it. */
+  private drawLaserLow(c: SkCanvas, o: Obstacle, rel: number, cam: number, alpha: number, now: number) {
+    const { a, b, vp } = this;
+    const armed = rel < LASER_ARM_DISTANCE;
+    project(vp, rel, o.x - 0.5, 0.55, cam, a);
+    project(vp, rel, o.x + 0.5, 0.55, cam, b);
+    const lw = Math.max(1, 4 * a.s);
+    // emitter posts
+    project(vp, rel, o.x - 0.5, 0, cam, this.c);
+    project(vp, rel, o.x + 0.5, 0, cam, this.d);
+    this.stroke.setColor(col('#3A2A6A'));
+    this.stroke.setAlphaf(alpha);
+    this.stroke.setStrokeWidth(lw * 1.2);
+    c.drawLine(this.c.x, this.c.y, a.x, a.y - lw, this.stroke);
+    c.drawLine(this.d.x, this.d.y, b.x, b.y - lw, this.stroke);
+    if (!armed) {
+      const blink = Math.sin(now * 22 + o.z) > 0 ? 1 : 0.25;
+      this.stroke.setColor(col(LASER));
+      this.stroke.setAlphaf(0.5 * alpha * blink);
+      this.stroke.setStrokeWidth(Math.max(1, lw * 0.4));
+      c.drawLine(a.x, a.y, b.x, b.y, this.stroke);
+      return;
+    }
+    const flicker = 0.85 + 0.15 * Math.sin(now * 60 + o.z * 3);
+    this.redNeon.glow.setStrokeWidth(lw * 3.5);
+    this.redNeon.glow.setAlphaf(0.6 * alpha * flicker);
+    c.drawLine(a.x, a.y, b.x, b.y, this.redNeon.glow);
+    this.stroke.setColor(col(LASER));
+    this.stroke.setAlphaf(alpha * flicker);
+    this.stroke.setStrokeWidth(lw * 1.2);
+    c.drawLine(a.x, a.y, b.x, b.y, this.stroke);
+    this.stroke.setColor(col('#FFFFFF'));
+    this.stroke.setStrokeWidth(Math.max(1, lw * 0.4));
+    c.drawLine(a.x, a.y, b.x, b.y, this.stroke);
   }
 
   /** Spinning gold coin with a soft glow. */

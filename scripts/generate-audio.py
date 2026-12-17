@@ -119,6 +119,31 @@ def near_miss():
 
 
 # --- Music: 120 BPM synthwave loop (8 bars) -----------------------------
+def alarm():
+    # two-tone klaxon, three pulses: the boss drone is coming
+    parts = []
+    for i in range(3):
+        for f in (880, 660):
+            t = t_of(0.12)
+            parts.append(square(f, t, 0.5) * 0.6 * env(len(t), 0.004, curve=1.0))
+        parts.append(np.zeros(int(SR * 0.04)))
+    return lowpass(np.concatenate(parts), 4000)
+
+
+def boss_down():
+    # falling zap, then a bright arpeggio of victory
+    t = t_of(0.35)
+    f = 1200 * np.exp(-t * 7) + 90
+    zap = np.sin(2 * np.pi * np.cumsum(f) / SR) * env(len(t), 0.002, curve=2)
+    parts = [zap]
+    for f in (523, 659, 784, 1047):
+        t = t_of(0.09)
+        parts.append((saw(f, t) * 0.45 + square(f * 2, t, 0.25) * 0.2) * env(len(t), 0.003, curve=1.5))
+    tail = t_of(0.4)
+    parts.append(np.sin(2 * np.pi * 1047 * tail) * env(len(tail), 0.003, curve=3))
+    return lowpass(np.concatenate(parts), 6000)
+
+
 def music():
     bpm = 120
     beat = 60 / bpm
@@ -190,4 +215,6 @@ if __name__ == "__main__":
     write("shield.wav", shield(), 0.6)
     write("tap.wav", tap(), 0.4)
     write("nearmiss.wav", near_miss(), 0.55)
+    write("alarm.wav", alarm(), 0.5)
+    write("bossdown.wav", boss_down(), 0.65)
     write("music.wav", music(), 0.8)

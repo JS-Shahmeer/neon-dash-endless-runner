@@ -13,12 +13,16 @@ export function playFeedback(ev: GameEvents) {
   if (ev.jumped) playSfx('jump');
   if (ev.slid) playSfx('slide');
   if (ev.nearMiss) playSfx('nearmiss');
+  if (ev.sectionAhead === 'boss') playSfx('alarm');
+  if (ev.bossCleared) playSfx('bossdown');
 
   if (!useSettingsStore.getState().haptics) return;
   if (ev.crashed) {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
   } else if (ev.saved) {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+  } else if (ev.bossCleared) {
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
   } else if (ev.powerUp || ev.nearMiss) {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
   } else if (ev.bumped) {

@@ -16,6 +16,8 @@ const SFX = {
   shield: require('../assets/sounds/shield.wav'),
   tap: require('../assets/sounds/tap.wav'),
   nearmiss: require('../assets/sounds/nearmiss.wav'),
+  alarm: require('../assets/sounds/alarm.wav'),
+  bossdown: require('../assets/sounds/bossdown.wav'),
 } as const;
 const MUSIC = require('../assets/sounds/music.wav');
 
